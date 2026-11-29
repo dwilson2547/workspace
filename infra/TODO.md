@@ -34,8 +34,10 @@ the two prod postgres instances only. In order:
   overwritten, so: nightly, tar the day's new objects into one archive; weekly, a key list for deletions; restore =
   extract + apply deletions. Cuts offsite objects to a few hundred; needs a ~2-day re-upload. Why the current job
   works and what it costs: `cluster-config/docs/issues/2026_11_04_offsite_objects_full_sync_oom_and_max_delete.md`.
-- [ ] **Syncthing mirror of the backup share** — the user still plans to mirror the share to the friend's and
-  parents' houses via Syncthing on Unraid (set up on the Unraid side).
+- [x] **Syncthing mirror of the backup share** — dropped 2026-11-29 (user): MEGA plus the local copy is enough for a
+  homelab. It would also have put the plain local bucket copies (family photos) in other people's houses.
+- [ ] **Backup keys and an offline copy** — the user may later snapshot the backups (and keys) to an offline device;
+  the keys are safe today but want a more robust backup (user, 2026-11-29). Not started.
 - [x] **Protect backups from the cluster** — decided 2026-10-17: no Unraid-side snapshots (the user won't have
   agents running commands on primary storage, and Unraid's permissions are limited). Accepted risk: the cluster can
   delete what it writes to the share. Mitigation: MEGA restic snapshots (weekly, 4 weekly + 6 monthly) and periodic
