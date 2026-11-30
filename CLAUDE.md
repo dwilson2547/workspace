@@ -55,6 +55,9 @@ The essentials (full detail in `CONVENTIONS.md`):
   doc-indexer search "<the idea>"       # semantic: symptoms, concepts, "how do we…"
   doc-indexer find "<exact name>"       # literal: signal names, error strings, config keys
   ```
+  Reach for it instead of crawling folders with `ls`/`find`/`grep` to locate a project, decision or
+  gotcha. **After writing, editing or moving any markdown, run `doc-indexer index` before finishing
+  the turn**: an un-indexed doc is invisible to the next session, and nothing else re-indexes.
   Every hit shows its last-changed date. When hits disagree, the newer one is usually the
   correction; read it in full. Files are often duplicated across submodules, so before editing one,
   find its other copies and work on the one the running system actually loads. (2026-11-25: an
