@@ -1,0 +1,8 @@
+---
+title: Stale SMB CSI stage mount: roll the pods off the node, don't bump the CSI plugin; detect via kubelet csi_operations_seconds_count
+date: 2026-12-05
+tags: kubernetes,csi,smb,tower,stale-mount,monitoring
+source: web-scrapers/web-workflows/docs/issues/2026_12_05_tower_share_stale_mount_blocks_worker_rollout.md
+---
+
+Symptom: new pods mounting an SMB CSI volume fail with 'stat .../volumes/kubernetes.io~csi/<pv>/mount: stale NFS file handle' (and 'failed to prepare subPath'), while an existing pod's subfolder mount still works. The kernel CIFS stage mount (globalmount) on that node is stale; the csi-smb-node plugin is fine (it unstaged and restaged correctly when asked), so restarting it doesn't help: mounts survive a plugin restart. Fix: get every pod using the volume off that node at once so kubelet unstages it, then the next pod restages fresh. A Deployment with strategy Recreate plus 'kubectl rollout restart' does it; under RollingUpdate the old pod holds the stale stage forever and every new pod on the node inherits it. Detection: kubelet exports csi_operations_seconds_count{method_name="/csi.v1.Node/NodeGetVolumeStats",grpc_status_code!="OK"} per node and driver; one failed stats call per pod per minute while stale (32 in 2 h on 2026-12-05). The kubelet_volume_stats series for the PVC disappears in that window. Also: kubelet can't use a subPath that didn't exist on the SMB volume (its mkdir succeeds, its next check fails); mount the share root and mkdir in the app. Hypothesis, unverified: a new top-level folder on Tower's user share made other nodes' root mounts stale (2026-12-05, stale 5 min after).
