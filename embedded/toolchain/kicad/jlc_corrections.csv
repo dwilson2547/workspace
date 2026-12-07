@@ -1,0 +1,8 @@
+lcsc,footprint,rotate_cw,dx,dy,evidence
+C8545,SOT-23,180,,,"2N7002: JLC default seen in a placement preview, 2026-12-06"
+C6186,SOT-223-3_TabPin2,180,,,"AMS1117-3.3: JLC default seen 2026-12-06"
+C38695,SOIC-8_3.9x4.9mm_P1.27mm,90,,,"TJA1051T/3: JLC default seen 2026-12-06"
+C42459160,SSOP-10-1EP_3.9x4.9mm_P1mm_EP2.1x3.3mm,90,,,"CH224A: JLC default seen 2026-12-06"
+C2071056,TSOT-23-6,90,,,"AP63205WU-7: JLC default seen 2026-12-06"
+C2913202,ESP32-S3-WROOM-1,,0,3.8,"ESP32-S3-WROOM-1: JLC default seen 2026-12-06; offset measured off a screenshot"
+C165948,USB_C_Receptacle_HRO_TYPE-C-31-M-12,,0,-1.5,"HRO TYPE-C-31-M-12: leads short of their pads toward the mouth, on two boards 2026-12-06 (also on the _Edge footprint, same axes); offset measured off screenshots"

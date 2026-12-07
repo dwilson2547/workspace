@@ -41,6 +41,21 @@ kicad-cli pcb drc            embedded/<project>/hardware/<board>.kicad_pcb   # d
 
 `kicad` (no `-cli`) launches the GUI or any other bundled tool (`kicad pcbnew`, etc.).
 
+### Board tools (`kicad/`)
+
+For boards kept in a repo and edited or viewed in KiCad on Windows. The process they serve:
+[`embedded/docs/topics/kicad-board-workflow.md`](../docs/topics/kicad-board-workflow.md).
+
+| Script | Does |
+|---|---|
+| `kicad_sync.py` | keeps `hardware/<family>/<board>` and `Documents\KiCad\projects\<family>\<board>` in step, in the direction its README's `source:` says; refuses conflicts and open projects |
+| `jlc_cpl.py` | writes a JLCPCB CPL from the board, with the known JLC rotation/offset errors from `jlc_corrections.csv` applied |
+| `jlc_preview_check.py` | reads a screenshot of JLC's placement preview against the board: pin-1 dots and diode polarity; writes an annotated image |
+| `kicad_board_dump.py` | pads and courtyards to JSON, under KiCad's Python (the preview check runs it) |
+
+They default to the Windows KiCad 10 install seen from WSL (`$KICAD_CLI`, `$KICAD_PYTHON` and
+`$KICAD_PROJECTS` override). The preview check needs Pillow.
+
 ## Changing a pinned version
 
 Edit the version in `manifest.txt`, re-run `setup.sh`, commit. That's the whole workflow;
