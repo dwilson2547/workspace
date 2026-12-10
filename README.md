@@ -264,6 +264,7 @@ The workspace is built to be worked on with coding agents. Skills live in
 | [**dxf-converter**](https://github.com/dwilson2547/dxf-converter) | Turns a scanned pen tracing into a clean, to-scale DXF for Onshape. |
 | [**gitignore-cli**](https://github.com/dwilson2547/gitignore-cli) | Interactive .gitignore generator over the github/gitignore templates. |
 | [**inventory-tracker**](tools/inventory-tracker) | AI-assisted purchase and inventory tracker: vendor receipts in, structured parts inventory with cached datasheets out. |
+| 🔒 **megavpn-proxy** | HTTP proxy over a MEGA VPN WireGuard tunnel that rotates its exit across servers. |
 | [**nordvpn-proxy**](https://github.com/dwilson2547/nordvpn-proxy) | NordVPN proxy container (fork). |
 | [**obsidian-doc-puller**](https://github.com/dwilson2547/obsidian-doc-puller) | Obsidian plugin: pull external docs into the vault. |
 | [**obsidian-html-apps**](https://github.com/dwilson2547/obsidian_html_apps) | Small HTML apps for Obsidian's Surfing plugin. |

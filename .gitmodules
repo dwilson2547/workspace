@@ -410,3 +410,6 @@
 	path = embedded/canstream
 	url = git@github.com:dwilson2547/canstream.git
 	branch = main
+[submodule "tools/megavpn-proxy"]
+	path = tools/megavpn-proxy
+	url = git@github.com:dwilson2547/megavpn-proxy.git
