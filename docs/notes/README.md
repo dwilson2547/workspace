@@ -1,6 +1,7 @@
 # Notes index
 
 - [Hybrid-graphics laptops: absent DRM connector means no driver bound, not a bad cable](hybrid-graphics-laptops-absent-drm-connector-means-no-driver.md) — On hybrid AMD+NVIDIA laptops the HDMI/DP ports are often wired to the discrete GPU, so if the NVIDIA kernel m… `nvidia,hybrid-graphics,drm,xorg,ubuntu,kernel-modules`
+- [kubectl port-forward fails silently when the local port is taken](kubectl-port-forward-fails-silently-when-the-local-port-is-t.md) — kubectl port-forward exits with 'address already in use' if another process holds the local port; with its ou… `kubectl,port-forward,testing,gotcha`
 - [NVIDIA apt 'trying to overwrite' = two driver sources installed; purge the old series](nvidia-apt-trying-to-overwrite-two-driver-sources-installed-.md) — When apt upgrade fails on nvidia-kernel-common-<new>, libnvidia-compute-<new> or libnvidia-gl-<new>, the summ… `nvidia,apt,dpkg,cuda,ubuntu,drivers`
 - [PlatformIO needs Python 3.10-3.13; the PATH pio is 3.14](platformio-needs-python-3-10-3-13-the-path-pio-is-3-14.md) — The `pio` on PATH resolves to ~/miniconda3/envs/py314 and aborts immediately with 'ERROR: Python version must… `platformio,embedded,python,toolchain`
 - [Playwright MCP smart-approve blocks localhost and code tools; repeat or pipe-drive instead](playwright-mcp-smart-approve-blocks-localhost-and-code-tools.md) — The harness smart-approve layer auto-denies mcp_playwright calls that touch localhost dev servers or run_code… `playwright,mcp,smart-approve,ui-testing`
