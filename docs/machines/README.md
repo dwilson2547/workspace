@@ -69,8 +69,15 @@ The cluster's backup target (`/mnt/user/cluster_backup`, NFS). The live data is 
 - **Boot waits an extra 2 minutes for the network.** `systemd-networkd-wait-online` runs to its 120 s timeout
   waiting for `eno1`, which `/etc/netplan/00-installer-config.yaml` configures (`dhcp4: true`) but which has no
   carrier. `systemd-analyze blame` shows `2min 127ms` (verified 2026-12-11).
+  - Mechanism: netplan (1.1.2) writes a drop-in,
+    `/run/systemd/system/systemd-networkd-wait-online.service.d/10-netplan.conf`, that runs
+    `systemd-networkd-wait-online -i eno1:degraded -i ens1:degraded`. That requires every listed NIC to reach at
+    least `degraded`. A NIC with no cable stays `no-carrier`, so the wait can only time out. The unit then fails
+    ("Timeout occurred while waiting for network connectivity") and boot carries on (verified 2026-12-11).
   - Long-standing, not fixed (user).
-  - Likely fix: `optional: true` under `eno1` (or drop `eno1`), then `netplan apply`. ⚠ unverified.
+  - Fix: `optional: true` under `eno1` (or drop `eno1`), then `netplan apply`. With `optional: true`, a
+    `netplan generate --root-dir` run on k8s-main writes `-i ens1:degraded` only (verified 2026-12-11). The
+    boot-time saving has not been measured. ⚠ unverified until the next reboot.
 - **A warm reboot does not power-cycle the SATA SSD.** If the drive stops answering, power the box off fully
   before deciding the drive is dead.
 
