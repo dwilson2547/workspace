@@ -52,6 +52,32 @@ The cluster's backup target (`/mnt/user/cluster_backup`, NFS). The live data is 
   [`infra/cluster-config/docs/issues/2026_10_18_unraid_nfs_v41_client_wedge.md`](../../infra/cluster-config/docs/issues/2026_10_18_unraid_nfs_v41_client_wedge.md).
   Recovery runbook: `infra/cluster-config/docs/postgres_backup.md` → "When the backup share hangs".
 
+## k8s-main: control-plane standby node (192.168.0.35)
+
+`ssh k8s-main` from WSL. The hostname and the k8s node name are both `k8s-main`. **It logs in UTC.**
+
+| | |
+|---|---|
+| Hardware | Lenovo ThinkCentre M900, machine type 10FGS0B400 (verified, DMI, 2026-12-11) |
+| Boot disk | Generic "SATA SSD", 512 GB, firmware SBFM6E.5. Since 2026-12-11 it is on **SATA port 4** (`ata4`, link 6.0 Gbps) with a new cable (verified) |
+| OS | Ubuntu 24.04.4 LTS, kernel `6.8.0-155-generic` since the 2026-12-11 reboot. Before that it ran `6.8.0-111` for 215 days; the other nodes were still on `-111` then (verified) |
+| Network | `ens1` is the live NIC. The onboard `eno1` has no cable but is in netplan (verified) |
+| Cluster | microk8s v1.35.6 (snap rev 9072). It is the dqlite **standby**; the voters are .36/.37/.38 (verified 2026-12-11) |
+
+- **The BIOS only boots from SATA ports that are in its startup sequence.** A drive moved to another port is
+  ignored until that port is added. SATA port 4 was added on 2026-12-11 (user).
+- **Boot waits an extra 2 minutes for the network.** `systemd-networkd-wait-online` runs to its 120 s timeout
+  waiting for `eno1`, which `/etc/netplan/00-installer-config.yaml` configures (`dhcp4: true`) but which has no
+  carrier. `systemd-analyze blame` shows `2min 127ms` (verified 2026-12-11).
+  - Long-standing, not fixed (user).
+  - Likely fix: `optional: true` under `eno1` (or drop `eno1`), then `netplan apply`. ⚠ unverified.
+- **A warm reboot does not power-cycle the SATA SSD.** If the drive stops answering, power the box off fully
+  before deciding the drive is dead.
+
+| Record | Root cause | Status |
+|---|---|---|
+| [2026_12_11 — boot SSD stopped answering](../../infra/cluster-config/docs/issues/2026_12_11_k8s_main_boot_ssd_stopped_responding.md) | SSD controller freeze, or the old SATA port/cable. Not settled: the cold boot, new cable and new port were all changed at once | Mitigated: back on port 4 with a new cable. If it recurs there, replace the SSD |
+
 ## k8s-ainode: GPU node (192.168.0.38)
 
 The cluster's only GPU. `ssh k8s-ainode` from WSL. The hostname is `daniel-ainode1` and the k8s node name matches.
