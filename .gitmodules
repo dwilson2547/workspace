@@ -413,3 +413,7 @@
 [submodule "tools/megavpn-proxy"]
 	path = tools/megavpn-proxy
 	url = git@github.com:dwilson2547/megavpn-proxy.git
+[submodule "infra/storage-config"]
+	path = infra/storage-config
+	url = git@github.com:dwilson2547/storage_config.git
+	branch = main
