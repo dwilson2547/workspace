@@ -66,18 +66,21 @@ The cluster's backup target (`/mnt/user/cluster_backup`, NFS). The live data is 
 
 - **The BIOS only boots from SATA ports that are in its startup sequence.** A drive moved to another port is
   ignored until that port is added. SATA port 4 was added on 2026-12-11 (user).
-- **Boot waits an extra 2 minutes for the network.** `systemd-networkd-wait-online` runs to its 120 s timeout
-  waiting for `eno1`, which `/etc/netplan/00-installer-config.yaml` configures (`dhcp4: true`) but which has no
-  carrier. `systemd-analyze blame` shows `2min 127ms` (verified 2026-12-11).
+- **Boot waited an extra 2 minutes for the network (fixed 2026-12-11).** `systemd-networkd-wait-online` ran to its
+  120 s timeout waiting for `eno1`, which `/etc/netplan/00-installer-config.yaml` configured (`dhcp4: true`) but
+  which has no carrier. `systemd-analyze blame` showed `2min 127ms` (verified 2026-12-11). k8s-worker1 had the
+  same installer config, the same unplugged `eno1` and the same wait (`2min 137ms`), and got the same fix.
   - Mechanism: netplan (1.1.2) writes a drop-in,
-    `/run/systemd/system/systemd-networkd-wait-online.service.d/10-netplan.conf`, that runs
+    `/run/systemd/system/systemd-networkd-wait-online.service.d/10-netplan.conf`, that ran
     `systemd-networkd-wait-online -i eno1:degraded -i ens1:degraded`. That requires every listed NIC to reach at
-    least `degraded`. A NIC with no cable stays `no-carrier`, so the wait can only time out. The unit then fails
-    ("Timeout occurred while waiting for network connectivity") and boot carries on (verified 2026-12-11).
-  - Long-standing, not fixed (user).
-  - Fix: `optional: true` under `eno1` (or drop `eno1`), then `netplan apply`. With `optional: true`, a
-    `netplan generate --root-dir` run on k8s-main writes `-i ens1:degraded` only (verified 2026-12-11). The
-    boot-time saving has not been measured. ⚠ unverified until the next reboot.
+    least `degraded`. A NIC with no cable stays `no-carrier`, so the wait could only time out. The unit then
+    failed ("Timeout occurred while waiting for network connectivity") and boot carried on (verified 2026-12-11).
+  - Fix, run by the user on both nodes: `sudo netplan set ethernets.eno1.optional=true && sudo netplan generate`.
+    `netplan apply` was skipped on purpose: the change only matters at boot, and restarting networkd on a live
+    node risks disturbing Calico routes. `netplan set` rewrote the file without the subiquity comment line.
+  - The live drop-in on both nodes now has `-i ens1:degraded` only, and running that wait by hand returns at
+    once (verified 2026-12-11). The boot-time saving has not been measured yet. ⚠ unverified until each node's
+    next reboot.
 - **A warm reboot does not power-cycle the SATA SSD.** If the drive stops answering, power the box off fully
   before deciding the drive is dead.
 
