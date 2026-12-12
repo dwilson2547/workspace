@@ -52,6 +52,27 @@ The cluster's backup target (`/mnt/user/cluster_backup`, NFS). The live data is 
   [`infra/cluster-config/docs/issues/2026_10_18_unraid_nfs_v41_client_wedge.md`](../../infra/cluster-config/docs/issues/2026_10_18_unraid_nfs_v41_client_wedge.md).
   Recovery runbook: `infra/cluster-config/docs/postgres_backup.md` → "When the backup share hangs".
 
+## TrueNAS: live storage box (192.168.0.10)
+
+The cluster's live data: the NFS volumes (`nfs-dataset`, `/mnt/ssd_pool/nfs_dataset`) and AIStor, the object store
+(S3 API `:30320`, console `:30321`).
+
+| | |
+|---|---|
+| Capacity | 3.16 TB usable, about half used (user, 2026-12-11). Bucket data is 770 GB of that (verified 2026-12-11) |
+| AIStor | `2026-06-06T02:44:06Z`, free tier (verified 2026-12-11). Configured by hand, not in Terraform. Scanner `alert_excess_folders` raised to 10,000,000 on 2026-12-11: [`infra/storage-config/README.md`](../../infra/storage-config/README.md) |
+
+The buckets are moving to .50: [`infra/storage-config/docs/migration-plan.md`](../../infra/storage-config/docs/migration-plan.md).
+
+## TrueNAS: object-store box (192.168.0.50)
+
+| | |
+|---|---|
+| Storage | ZFS mirrors (user, 2026-12-11). AIStor reports one `/data` path with 11.77 TB free (verified 2026-12-11) |
+| AIStor | `2026-09-19T17:05:25Z`, S3 API `:30320`, console `:30321` (verified 2026-12-11). Buckets, logins and policies come from [`infra/storage-config`](../../infra/storage-config/README.md) (Terraform, applied 2026-12-11) |
+
+cluster-config's CHANGELOG lists 192.168.0.50 as "HPC". ⚠ unverified whether that was this machine.
+
 ## k8s-main: control-plane standby node (192.168.0.35)
 
 `ssh k8s-main` from WSL. The hostname and the k8s node name are both `k8s-main`. **It logs in UTC.**
