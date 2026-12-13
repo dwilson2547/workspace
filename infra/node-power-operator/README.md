@@ -13,9 +13,10 @@ headers) — behind a dumb authenticated relay API; an in-cluster operator owns 
 cordons, drains, ACPI-shuts-down, verifies the node's own power-sense reads off, and only then
 opens the relay. Design: [`docs/design.md`](docs/design.md).
 
-Initial motivation: a pool of Dell Wyse 3040 thin clients (~$40 each, 2 GB RAM, 8 GB eMMC) as
-elastic agent-only worker nodes in front of the vmk8 control plane. The strip is mains-based
-rather than 5 V DC so any future node type can be managed the same way.
+Initial motivation: a pool of cheap Dell Wyse thin clients (~$33–40 each on eBay — 5010 with
+4 GB/16 GB, or 3040 with 2 GB/8 GB) as elastic agent-only worker nodes in front of the vmk8
+control plane. The strip is mains-based rather than 5 V DC so any future node type can be
+managed the same way.
 
 **Status: design phase (2026-12-13). No hardware or code yet.**
 

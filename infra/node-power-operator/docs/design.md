@@ -120,9 +120,9 @@ excluded structurally, and the operator refuses to act on nodes without a `Power
 capacity, not missing taints/GPU):
 
 1. Pick a powered-off node whose CPU/RAM class matches the pending pods.
-2. Close the relay → the node boots itself (BIOS "restore on AC power loss = power on" — present
-   on the Wyse 3040 ⬜ verify in BIOS before relying on it, required BIOS config on any future
-   node type).
+2. Close the relay → the node boots itself (BIOS "startup when power received" — ✅
+   user-verified present in the Dell BIOS 2026-12-13; keep the per-model BIOS check in bring-up
+   for any non-Dell node type).
 3. Wait for `Ready` (~90 s expected) → mark `powered=on`. Timeout → alert, optionally power back
    off.
 
@@ -147,14 +147,37 @@ deterministic before it is Ready; the outlet→node mapping is config, not disco
 | Node boots but never rejoins | Ready timeout → alert, power back down. |
 | Someone plugs a critical node into a managed outlet | Guard is the `managed` label + PowerNode mapping; unlabeled nodes are never touched. |
 
-## Wyse 3040 node profile
+## Thin-client node profile
 
-Agents only — never the control plane (etcd would murder the eMMC's random IO, and 2 GB RAM
-leaves nothing after a control plane). Talos Linux (immutable, logs to RAM, ~1 GB image) or
-Alpine + k3s. 2 GB RAM is the workload ceiling (~1.5 GB usable per node after kubelet), 8 GB
-eMMC is adequate if boot churn is bounded by the flap guards. AES-NI present, so TLS and disk
-crypto are not bottlenecks. This hardware is chosen for fun-per-dollar and elasticity, not
-capacity — one OptiPlex micro out-computes eight of them.
+Agents only — never the control plane (etcd would murder the eMMC's random IO, and the RAM
+ceiling leaves nothing after a control plane). The pool may be heterogeneous; `PowerNode` specs
+already carry a CPU/RAM class so scale-up can pick a node that fits the pending pods. Candidate
+hardware (verified against Dell spec pages and listings 2026-12-13):
+
+| | Wyse 3040 | Wyse 5010 (Dx0D) |
+|---|---|---|
+| CPU | Atom x5-Z8350, 4C/4T 1.44–1.92 GHz (2016, AES-NI ✅) | AMD G-T48E, 2C/2T 1.4 GHz Bobcat (2012, 18 W TDP, **no AES-NI** ✅) |
+| RAM | 2 GB soldered, non-upgradeable | 4 GB DDR3 |
+| Storage | 8 GB eMMC | 16 GB flash |
+| Power | 5 V brick, ~4–5 W idle | 65 W-class brick, idle ⬜ verify |
+| Street price (eBay) | ~$40 | ~$33/unit (lots of 5 at $165) |
+
+**RAM is the binding constraint, so the 5010 is the better agent node** despite the older CPU:
+≈3 GB usable per node vs ≈1.5 GB doubles what each elastic node can actually run, and 16 GB flash
+makes the OS footprint a non-concern. The 3040's Atom is faster, newer, and has AES-NI — it wins
+only for CPU-bound workloads, which is not what an elastic overflow pool is for. On 5010s skip
+disk encryption (no AES-NI); TLS overhead is tolerable at homelab scale.
+
+The **Wyse 5020** (quad-core G-Series SoC 1.5 GHz, same 4 GB / 16–32 GB class, per Dell's
+5000-series page) is the middle option — the 5010's RAM/storage with twice the cores. ⬜ verify
+AES-NI and idle draw before preferring it.
+
+BIOS "startup when power received" — ✅ user-verified present in the Dell BIOS (2026-12-13).
+Per-model BIOS check stays in the bring-up checklist anyway, since the pool may mix node types.
+
+OS image unchanged: Talos Linux (immutable, logs to RAM, ~1 GB image) or Alpine + k3s. Boot churn
+bounded by the flap guards. This hardware is chosen for fun-per-dollar and elasticity, not
+capacity — one OptiPlex micro still out-computes five of them.
 
 ## Phases
 
