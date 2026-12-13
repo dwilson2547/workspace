@@ -154,13 +154,13 @@ ceiling leaves nothing after a control plane). The pool may be heterogeneous; `P
 already carry a CPU/RAM class so scale-up can pick a node that fits the pending pods. Candidate
 hardware (verified against Dell spec pages and listings 2026-12-13):
 
-| | Wyse 3040 | Wyse 5010 (Dx0D) |
-|---|---|---|
-| CPU | Atom x5-Z8350, 4C/4T 1.44–1.92 GHz (2016, AES-NI ✅) | AMD G-T48E, 2C/2T 1.4 GHz Bobcat (2012, 18 W TDP, **no AES-NI** ✅) |
-| RAM | 2 GB soldered, non-upgradeable | 4 GB DDR3 |
-| Storage | 8 GB eMMC | 16 GB flash |
-| Power | 5 V brick, ~4–5 W idle | 65 W-class brick, idle ⬜ verify |
-| Street price (eBay) | ~$40 | ~$33/unit (lots of 5 at $165) |
+| | Wyse 3040 | Wyse 5010 (Dx0D) | Wyse 5070 |
+|---|---|---|---|
+| CPU | Atom x5-Z8350, 4C/4T 1.44–1.92 GHz (2016, AES-NI ✅) | AMD G-T48E, 2C/2T 1.4 GHz Bobcat (2012, 18 W TDP, **no AES-NI** ✅) | Celeron J4105 / Pentium J5005, 4C/4T 1.5 GHz base, 2.5–2.8 GHz burst (Gemini Lake, 10 W TDP, AES-NI ✅) |
+| RAM | 2 GB soldered, non-upgradeable | 4 GB DDR3 | DDR4 SODIMM, expandable (ships 8 GB 2x4 GB; slot count per chassis ⬜ verify) |
+| Storage | 8 GB eMMC | 16 GB flash | M.2 SATA, upgradeable |
+| Power | 5 V brick, ~4–5 W idle | 65 W-class brick, idle ⬜ verify | idle ⬜ verify (Gemini Lake idles low) |
+| Street price (eBay) | ~$40 | ~$33/unit (lots of 5 at $165) | ~$55 observed |
 
 **RAM is the binding constraint, so the 5010 is the better agent node** despite the older CPU:
 ≈3 GB usable per node vs ≈1.5 GB doubles what each elastic node can actually run, and 16 GB flash
@@ -171,6 +171,19 @@ disk encryption (no AES-NI); TLS overhead is tolerable at homelab scale.
 The **Wyse 5020** (quad-core G-Series SoC 1.5 GHz, same 4 GB / 16–32 GB class, per Dell's
 5000-series page) is the middle option — the 5010's RAM/storage with twice the cores. ⬜ verify
 AES-NI and idle draw before preferring it.
+
+If the ~$55 5070 listings are real with RAM, it's the end-state node: fastest of the three, AES-NI,
+and the only one where RAM and storage are upgrades rather than ceilings. The 5010 remains the
+cheapest way to fill the pool; the 3040 is dominated unless a 2 GB node is genuinely enough.
+
+**Bring-up strategy (2026-12-13): prove the concept on spare desktops first; no Dell purchases
+until it works.** The pool already supports heterogeneous nodes, and desktops are a *better*
+proving ground than thin clients: they have real front-panel headers, so the button channels and
+LED-header sense feeds — the interface board's primary interfaces — get exercised directly
+instead of the USB-tap workaround. Their idle draw (tens of watts vs ~5) makes the savings
+immediately visible, and the same verification discipline applies — a desktop with spinning
+disks is exactly what "never force-cut" was written for. AC-recovery-on-power (BIOS auto-start)
+is standard on Dell desktops too ✅ (user-confirmed for the on-hand machines, 2026-12-13).
 
 BIOS "startup when power received" — ✅ user-verified present in the Dell BIOS (2026-12-13).
 Per-model BIOS check stays in the bring-up checklist anyway, since the pool may mix node types.
@@ -184,7 +197,8 @@ capacity — one OptiPlex micro still out-computes five of them.
 1. **Outlet module + interface board + firmware + relay API** — bench-tested with lamps and one
    sacrificial PC; bring-up checklist per node: BIOS "restore on AC power = on", power button
    response, sense feed verified dead at ACPI soft-off.
-2. **Scale-down on manual trigger** — one managed sacrificial node; drain, button, verify, relay.
-3. **Scale-up on trigger** — BIOS auto-boot verified, Ready wait, mapping table.
+2. **Scale-down on manual trigger** — one managed sacrificial node (a spare desktop; no Dell
+   purchases yet); drain, button, verify, relay.
+3. **Scale-up on trigger** — BIOS auto-boot verified on the desktops, Ready wait, mapping table.
 4. **Full capacity-driven autoscaling** — idle/pending signals, flap guards, alerting integration
-   with the existing cluster-alerts stack.
+   with the existing cluster-alerts stack; only then consider Wyse purchases to fill the pool.
