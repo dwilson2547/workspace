@@ -53,10 +53,19 @@ MCU boot" requirement, which assumed custom relays under our firmware control).
 
 ## The strip (hardware)
 
-**Outlets**: one CZH-Labs-class relay outlet module, MCU-driven. No per-outlet current sensing at
-the outlet — shutdown verification moved to the node side (below), which is a stronger signal and
-avoids any mains instrumentation. An optional single whole-strip CT for aggregate sanity/monitoring
-remains a nice-to-have, not a requirement.
+**Outlets**: CZH-Labs-class relay outlet modules, **modular — start with 12–16 outlets (two 8-channel
+modules) and expand by bolting on more** (the modules come in 1/2/4/8-channel DIN-rail units). The
+interface board's channel budget comes from **I2C GPIO expanders** (MCP23017-class: 16 lines per
+expander, up to 8 per bus = 128 lines on one ESP32), not from the MCU's own pins — each node needs
+3 lines (relay, button, sense), so roughly one expander per ~5 nodes, and the channel count is
+never GPIO-bound. The board carries an **expansion/daisy-chain connector** (I2C bus + logic power)
+so added outlet modules and extra expander boards are discovered at firmware boot. Beyond one
+board — different racks, longer runs — the answer is **multiple strips, not one bigger strip**:
+each interface board + outlet modules group is one logical strip that self-registers with the
+operator, and the operator aggregates as many strips as arrive (the `PowerNode` spec references
+`strip + outlet`, not a bare outlet index). No per-outlet current sensing at the outlet — shutdown
+verification is node-side (below), which avoids any mains instrumentation. An optional single
+whole-strip CT for aggregate sanity/monitoring remains a nice-to-have, not a requirement.
 
 **Interface board** (low-voltage only), per node:
 
@@ -97,8 +106,9 @@ the USB VBUS-at-soft-off behavior of the Wyse 3040 with its BIOS settings.
 
 ## The operator
 
-CRD `PowerNode`: `spec` = node name, outlet index, button channel, sense channel, `minOn`/`minOff`
-flap guards; `status` = `powered: on|off|pending`, last sense reading, timestamps. Only nodes
+CRD `PowerNode`: `spec` = node name, strip + outlet, button channel, sense channel, UPS circuit,
+CPU/RAM class, `minOn`/`minOff` flap guards; `status` = `powered: on|off|pending`, last sense
+reading, timestamps. Only nodes
 labeled `power.d/managed=true` are ever candidates — control-plane and other critical nodes are
 excluded structurally, and the operator refuses to act on nodes without a `PowerNode` mapping.
 
@@ -169,10 +179,13 @@ central service cannot enumerate another machine's USB ports over the network, s
 into a node is only visible from that node. The k8s-idiomatic answer is a **UPS agent**: a
 per-node pod (DaemonSet with USB device access via udev-based tagging or a device plugin) or
 host service that (1) detects the UPS on the node's USB bus, (2) runs the NUT driver + `upsd`
-for it locally, and (3) **self-registers** — writes a `PowerUPS` CRD object (endpoint, driver,
-node) and/or labels its node `power.d/ups=<name>`. The operator watches the CRD instead of
-holding a static endpoint list, and circuit mapping falls out naturally: the UPS plugged into
-node X's USB is, by construction, the circuit powering X. A `nut-scanner` LAN sweep for
+for it locally, and (3) **self-registers** — writes a `PowerUPS` CRD object (endpoint, driver, hosting node, and an explicit
+`members` list of what the circuit powers) and/or labels its node `power.d/ups=<name>`. The
+operator watches the CRD instead of holding a static endpoint list. Circuit mapping defaults to
+the obvious heuristic — the UPS plugged into node X's USB usually powers X — but **hosting node ≠
+circuit membership**: the networking UPS is hosted on another node and marked with the network
+gear as its members. The explicit `members` list is authoritative; the heuristic is only the
+registration default. A `nut-scanner` LAN sweep for
 `upsd` (port 3493) exists as a discovery fallback, but it can't attribute a circuit to a node
 without the agent's declaration, so agents are the primary mechanism. Registration doubles as
 coverage monitoring: a managed node whose agent reports no UPS is a blind spot and raises an
@@ -197,7 +210,7 @@ outage. Hysteresis on return too: `OL` held > N min before the ladder stands dow
 |---|---|
 | < 30 | Drain + button-off all elastic worker nodes. They're on the 600 VA units, so this immediately stretches everyone else's runtime. |
 | < 15 | Tier-2 service nodes (label `power.d/tier=2`). |
-| < 8 | Coordinate storage shutdowns — the unraid/archive boxes run their own NUT shutdowns for their attached storage; the operator triggers/stays out of their path as appropriate. |
+| < 8 | Storage is **already self-managing**: the unraid archive and the TrueNAS boxes run their built-in `upsmon`, configured to shut down at 30 min remaining on their own circuits ✅ (user-confirmed 2026-12-13). The operator does not duplicate or override that — its added value is *ordering*: ensure all compute that writes to them (and every workload with a mount into them) is drained and off **before** the storage box's own threshold fires, so the archive never goes down under active writers. |
 | LB on any critical circuit | The operator stops issuing commands; the Epyc host's local `upsmon` shuts it down. **The relay is never used on tier-0 / control-plane circuits.** |
 
 **Recovery semantics — the rule that makes restore automatic where it should be.** An emergency
