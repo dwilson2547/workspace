@@ -6,10 +6,12 @@ domains: [embedded]
 # node-power-operator
 
 Physically powers cluster nodes off when the cluster doesn't need them and boots them back on when
-load ramps up. A mains outlet strip with per-outlet relays and current sensing (plus per-node
-power-button channels) is driven by a dumb authenticated relay API; an in-cluster operator owns the
-smarts — it cordons, drains, ACPI-shuts-down, verifies the outlet's current has actually dropped,
-and only then opens the relay. Design: [`docs/design.md`](docs/design.md).
+load ramps up. A CZH-Labs D-1585TL-class relay outlet module (DIN-rail, Normally-ON variant) is
+driven by a custom low-voltage interface board — per-node power-button channels with pass-through
+headers, and per-node power-sense inputs (front-panel LED tap, or a USB VBUS tap for nodes without
+headers) — behind a dumb authenticated relay API; an in-cluster operator owns the smarts: it
+cordons, drains, ACPI-shuts-down, verifies the node's own power-sense reads off, and only then
+opens the relay. Design: [`docs/design.md`](docs/design.md).
 
 Initial motivation: a pool of Dell Wyse 3040 thin clients (~$40 each, 2 GB RAM, 8 GB eMMC) as
 elastic agent-only worker nodes in front of the vmk8 control plane. The strip is mains-based

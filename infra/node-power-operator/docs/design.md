@@ -19,12 +19,12 @@ and the nodes it manages are not.
 
 Three components, one brain:
 
-- **The strip** — mains outlet strip, one relay + one AC current sensor + one fuse per outlet, one
-  power-button channel per node, an ESP32 class MCU on its own always-on supply (never powered
-  from an outlet it controls). Deliberately dumb: it executes commands and reports measurements,
-  it makes no decisions.
+- **The strip** — mains outlets with one relay per outlet, plus per-node power-sense and
+  power-button channels, an ESP32 class MCU on its own always-on supply (never powered from an
+  outlet it controls). Deliberately dumb: it executes commands and reports sense lines, it makes
+  no decisions.
 - **The relay API** — firmware HTTP service on the MCU. Authenticated REST over the LAN:
-  `GET /api/outlets` (relay state + RMS amps per outlet), `POST /api/outlets/{n}/relay`, and
+  `GET /api/outlets` (relay state + node power-sense per channel), `POST /api/outlets/{n}/relay`, and
   `POST /api/outlets/{n}/button` to pulse a node's power button. All safety logic lives in the
   operator, so the strip stays small and auditable.
 - **The operator** — in-cluster controller with a `PowerNode` CRD mapping node → outlet + button
@@ -35,34 +35,61 @@ Three components, one brain:
 The split mirrors `incident-operator`: hardware = hands, operator = judgment, and the two meet
 over a narrow, authenticated interface.
 
+## Buy vs build (2026-12-13)
+
+Three routes for the outlet part were assessed:
+
+| Route | Verdict |
+|---|---|
+| **Full DIY mains strip** (relays, sensors, enclosure all custom) | Rejected. The only part it owns that a product doesn't is the current sensing, and mains wiring/creepage/enclosure liability is exactly the part worth not owning. |
+| **COTS smart strip** (e.g. TP-Link Kasa P300 / HS300 class — per-outlet control, some with per-outlet energy metering, local API via python-kasa ⬜ verify per model) | Rejected as the safety-critical power path. No guarantee outlets come up ON after a strip crash/reboot (restore behavior is firmware's choice), firmware is opaque and updatable by the vendor, and no button/sense channels. Fine for lamps. |
+| **Bare IoT relay outlet module** (CZH-Labs D-1585TL class: 8-channel, one 10 A relay per NEMA 5-15R receptacle, opto-isolated control inputs accepting ~3–48 VDC, DIN-rail or screw mount, orderable in Normally-ON / Normally-OFF variants; 8-channel ~$135 on Amazon ✅ listed 2026-12-13, exact control semantics ⬜ datasheet PDF not machine-readable — verify before ordering) | **Chosen.** Mains wiring stays inside a purpose-built product; our MCU drives the control inputs directly, so the fail-safe semantics are ours; DIN-rail mounting makes a clean 1U rack build. |
+
+**Decision: D-1585TL-class bare relay module + a custom interface board.** The interface board is
+the genuinely custom part — the part no product sells — and it contains no mains wiring at all.
+Order the **Normally-ON** variant so outlets are live when the MCU is off or booting (⬜ verify the
+variant's exact behavior against the datasheet; this replaces the earlier "relays default ON at
+MCU boot" requirement, which assumed custom relays under our firmware control).
+
 ## The strip (hardware)
 
-Per outlet:
+**Outlets**: one CZH-Labs-class relay outlet module, MCU-driven. No per-outlet current sensing at
+the outlet — shutdown verification moved to the node side (below), which is a stronger signal and
+avoids any mains instrumentation. An optional single whole-strip CT for aggregate sanity/monitoring
+remains a nice-to-have, not a requirement.
 
-- **Relay**, SPST normally-open, mains rated. ⬜ planned: 10 A class (e.g. Omron G2RL / Songle
-  SRD-05VDC-SL-C class) — verify contact rating against the actual strip load before ordering.
-- **AC current sensing** per outlet — hall-effect (ACS712-20A class) sampled in firmware for RMS.
-  This is the shutdown-verification channel; without it, "node is off" is indistinguishable from
-  "node is wedged".
-- **Fuse per outlet**, plus a main inlet fuse.
-- **Fail-safe restore: every outlet defaults ON at MCU boot.** A strip crash or firmware flash
-  must not power-cycle the cluster. Relay state is restored to ON, not to last-known state.
+**Interface board** (low-voltage only), per node:
 
-Per node, a **power-button channel**: an optocoupler + N-channel MOSFET that shorts the node's
-front-panel `PWR_BTN`↔`GND` pins for ~200 ms, simulating a button press. The channel includes a
-**pass-through 2-pin header**: the pigtail plugs onto the motherboard's front-panel pins and
-exposes a second header so the case power button stays wired in parallel — both the case button
-and the operator can press power, neither disables the other. The optocoupler keeps the node's
-standby rail isolated from strip logic ground. The per-node button line travels as a pair in the
-same loom as that node's mains cord, so each node is one cable bundle to the strip.
+- **Power-button channel**: an optocoupler + N-channel MOSFET that shorts the node's front-panel
+  `PWR_BTN`↔`GND` pins for ~200 ms, simulating a button press. Includes a **pass-through 2-pin
+  header**: the pigtail plugs onto the motherboard's front-panel pins and exposes a second header
+  so the case power button stays wired in parallel — both the case button and the operator can
+  press power, neither disables the other. The optocoupler keeps the node's standby rail isolated
+  from strip logic ground. The Wyse 3040 has no standard front-panel header ⬜ (verify: the power
+  button may be soldered to the PCB — if so, wires go to the button pads directly).
+- **Power-sense channel**: an opto-isolated digital input reading the node's power state directly,
+  independent of mains draw. Two feed options, per node type:
+  - **Power-LED header tap** — a 2-pin header with pass-through, same pattern as the button, for
+    nodes with a front-panel LED header.
+  - **USB VBUS tap** — for nodes without usable headers (likely the Wyse): take +5 V from a USB-A
+    port through the optocoupler input. At ACPI soft-off most boards cut VBUS on standard ports
+    (⬜ verify per node: always-on charging ports and wake-on-USB BIOS settings keep VBUS live at
+    S5 and would defeat this — the check is "port dead after ACPI shutdown", tested on the actual
+    node with its actual BIOS settings).
+
+  Either feed gives a binary node-power answer that cannot be fooled by a low idle draw near a
+  current threshold — a 4–5 W idle node is exactly the case where per-outlet current sensing is
+  weakest. Sense lines travel in the same loom as that node's mains cord and button pair, so each
+  node is one cable bundle to the strip.
 
 ⬜ All component values are planned, not verified. Confirm against real hardware before building:
-relay contact rating, sensor part and range, button-pulse width (100–300 ms), and the standby
-current threshold that distinguishes "off" from "on" per node type.
+D-1585TL control-input semantics for the Normally-ON variant, button-pulse width (100–300 ms), and
+the USB VBUS-at-soft-off behavior of the Wyse 3040 with its BIOS settings.
 
 ## Relay API
 
-- `GET /api/outlets` → `[{n, relay: "on"|"off", amps, watts}]`
+- `GET /api/outlets` → `[{n, relay: "on"|"off", sense: "on"|"off"|null}]` (sense = the node-side
+  power-sense input for the node on that channel, `null` if unconnected)
 - `POST /api/outlets/{n}/relay` `{state: "on"|"off"}` — idempotent
 - `POST /api/outlets/{n}/button` `{ms: 200}`
 - Bearer-token auth, LAN-only listener, no logic beyond input validation. Commands are
@@ -70,10 +97,10 @@ current threshold that distinguishes "off" from "on" per node type.
 
 ## The operator
 
-CRD `PowerNode`: `spec` = node name, outlet index, button channel, `minOn`/`minOff` flap guards;
-`status` = `powered: on|off|pending`, last measured amps, timestamps. Only nodes labeled
-`power.d/managed=true` are ever candidates — control-plane and other critical nodes are excluded
-structurally, and the operator refuses to act on nodes without a `PowerNode` mapping.
+CRD `PowerNode`: `spec` = node name, outlet index, button channel, sense channel, `minOn`/`minOff`
+flap guards; `status` = `powered: on|off|pending`, last sense reading, timestamps. Only nodes
+labeled `power.d/managed=true` are ever candidates — control-plane and other critical nodes are
+excluded structurally, and the operator refuses to act on nodes without a `PowerNode` mapping.
 
 **Scale-down** (capacity underused for `idle_minutes`, or manual request):
 
@@ -82,8 +109,9 @@ structurally, and the operator refuses to act on nodes without a `PowerNode` map
 3. Pulse the power button → ACPI graceful shutdown (`HandlePowerKey=poweroff`, the systemd
    default; no SSH credentials needed). Nodes whose OS ignores the button are aborted by
    verification, not force-cut.
-4. Wait for node `NotReady`, then poll the strip until that outlet reads below the off
-   threshold. **This is the only authority**: current drop confirms off, NotReady alone does not.
+4. Wait for node `NotReady`, then poll the strip until that channel's **power-sense input reads
+   off** (and, if a whole-strip CT is fitted, strip amps dropped accordingly). **This is the only
+   authority**: the node's own power state confirms off, NotReady alone does not.
 5. Open the relay, mark `powered=off`. On any timeout or verification failure: abort, alert
    (Alertmanager → incident-operator), never hard-cut. A hung node that gets force-killed is how
    eMMC dies; a hung node that stays on is merely an alert.
@@ -111,10 +139,11 @@ deterministic before it is Ready; the outlet→node mapping is config, not disco
 | Failure | Response |
 |---|---|
 | Node wedged, button press doesn't shut it down | Verification timeout → abort + alert. Never force-cut. |
+| Sense channel lies (USB port stays powered at soft-off due to always-on/charge BIOS setting) | Discovered at node bring-up testing, not in production: add to the per-node bring-up checklist; if unfixable, that node type uses the LED-header feed instead. |
+| Sense channel disconnected/floating | Operator treats the node as unverifiable and refuses to power it down — no sense line, no relay-off. |
 | Strip / relay API unreachable | All power actions halt (fail-closed for off). Cluster keeps running; alert fires. |
 | Operator pod dies | Nothing changes — CRD is the source of truth, reconcile is stateless. |
-| MCU reboot / firmware flash | Outlets default ON; operator resyncs state from current readings. |
-| Relay state vs current draw disagrees (stuck relay, sensor drift) | Mismatch alert; operator distrusts and stops acting on that outlet. |
+| MCU reboot / firmware flash | Normally-ON relay module keeps outlets live; operator resyncs from sense readings. |
 | Node boots but never rejoins | Ready timeout → alert, power back down. |
 | Someone plugs a critical node into a managed outlet | Guard is the `managed` label + PowerNode mapping; unlabeled nodes are never touched. |
 
@@ -129,7 +158,9 @@ capacity — one OptiPlex micro out-computes eight of them.
 
 ## Phases
 
-1. **Strip build + firmware + relay API** — bench-tested with lamps, current-sense verified.
+1. **Outlet module + interface board + firmware + relay API** — bench-tested with lamps and one
+   sacrificial PC; bring-up checklist per node: BIOS "restore on AC power = on", power button
+   response, sense feed verified dead at ACPI soft-off.
 2. **Scale-down on manual trigger** — one managed sacrificial node; drain, button, verify, relay.
 3. **Scale-up on trigger** — BIOS auto-boot verified, Ready wait, mapping table.
 4. **Full capacity-driven autoscaling** — idle/pending signals, flap guards, alerting integration
