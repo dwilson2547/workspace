@@ -142,14 +142,45 @@ circuit topology — which nodes share which UPS — at bring-up; the operator n
 Today, extended outages rudely power off the cluster when nobody is home. The operator's mandate
 extends from "save idle watts" to **"keep the outage boring"**: watch the UPSes via NUT
 (Network UPS Tools) and run a tiered graceful-shutdown ladder as batteries drain — the same
-drain→button→verify machinery as scale-down, applied under time pressure. A bigger
-extended-runtime unit (car-battery / deep-cycle bank) is being considered for the core circuit;
-the only software requirement for that purchase is a **NUT-compatible protocol** (native
-`usbhid-ups` support or a documented vendor driver) — verify before buying ⬜.
+drain→button→verify machinery as scale-down, applied under time pressure.
 
-**NUT topology.** Each UPS gets a NUT driver + `upsd` on a small always-on host near it (the
-nearest node, a Pi, or USB passthrough into a VM). The operator config registers the `upsd`
-endpoints; `PowerNode.spec.ups` maps every node to its circuit. NUT exposes `ups.status`
+**Target hardware (2026-12-13): a Victron MultiPlus-II 24/3000/70-50 120 V** with an eventual AGM
+bank, to run the whole lab. This consolidates the circuits under one authoritative telemetry
+source and turns "which 600 VA unit is beeping" into one data feed. Integration paths, both
+verified 2026-12-13: a GX device (Cerbo GX class) exposes **Modbus TCP** (port 502) and **MQTT**
+locally — VE.Bus state (mains vs inverting), system SOC, and time-to-go — and NUT itself has a
+**`ve-direct` driver** (VE.Direct serial at 19200 bps via Victron's USB cable). Preferred: GX
+Modbus TCP as the primary feed (richest data, no cloud dependency; note MQTT needs a keepalive
+publisher or it goes quiet after ~60 s). The operator therefore needs a **UPS-source
+abstraction with two backends**: NUT (`upsd` endpoints) for the interim per-node USB UPSes, and
+Victron GX (Modbus) for the MultiPlus circuit. ⬜ Verify exact Modbus registers (AC input state,
+system SOC, time-to-go) against the GX register map at build time — not every register exists on
+every unit.
+
+**Known gap in the interim topology (2026-12-13):** the networking gear sits on a 600 VA unit
+with **no monitoring connection** — the operator is blind to the network circuit, and the design
+requires the strip MCU and core switch on a *monitored* circuit. Either move networking to a
+monitored UPS (any always-on host near it with the UPS's USB, e.g. a Pi running `usbhid-ups`) or
+accept the gap until the MultiPlus consolidation puts networking on its output. The four k8s
+nodes are split across two other 600 VA units (⬜ confirm which nodes share which at bring-up).
+
+**UPS registration — per-node agents, not central USB probing.** USB is a physical host bus: a
+central service cannot enumerate another machine's USB ports over the network, so a UPS plugged
+into a node is only visible from that node. The k8s-idiomatic answer is a **UPS agent**: a
+per-node pod (DaemonSet with USB device access via udev-based tagging or a device plugin) or
+host service that (1) detects the UPS on the node's USB bus, (2) runs the NUT driver + `upsd`
+for it locally, and (3) **self-registers** — writes a `PowerUPS` CRD object (endpoint, driver,
+node) and/or labels its node `power.d/ups=<name>`. The operator watches the CRD instead of
+holding a static endpoint list, and circuit mapping falls out naturally: the UPS plugged into
+node X's USB is, by construction, the circuit powering X. A `nut-scanner` LAN sweep for
+`upsd` (port 3493) exists as a discovery fallback, but it can't attribute a circuit to a node
+without the agent's declaration, so agents are the primary mechanism. Registration doubles as
+coverage monitoring: a managed node whose agent reports no UPS is a blind spot and raises an
+alert.
+
+**NUT topology.** Each USB UPS gets a NUT driver + `upsd` on the node it powers (see UPS
+registration above — agents run this in-process and self-register). `PowerNode.spec.ups` maps
+every node to its circuit. NUT exposes `ups.status`
 (`OL`/`OB`/`LB`), `battery.charge`, and `battery.runtime` (estimated minutes at present load) —
 **the ladder keys on `battery.runtime`, not on charge percentage**, because runtime reflects
 actual load. As a backstop, nodes also run local `upsmon` slaves against their circuit's `upsd`:
@@ -192,6 +223,7 @@ extends: never powered from an outlet it controls, and always on the core circui
 | MCU reboot / firmware flash | Normally-ON relay module keeps outlets live; operator resyncs from sense readings. |
 | Node boots but never rejoins | Ready timeout → alert, power back down. |
 | UPS flaps OB (utility blip) | Outage confirmation requires ≥2 UPSes or a held OB window; ladder stands down on sustained OL. |
+| Managed node's UPS agent reports no UPS (unplugged cable, moved unit) | Coverage alert — blind spot on that node's circuit; ladder refuses to rely on its runtime data. |
 | NUT server unreachable during an outage | Operator freezes coordinated actions + alerts; local `upsmon` slaves remain the per-host backstop. |
 | UPS lies about runtime (aged batteries) | Runtime estimates are advisory; `LB` from the UPS itself is authoritative for the final step. Periodic self-tests via NUT. |
 | Someone plugs a critical node into a managed outlet | Guard is the `managed` label + PowerNode mapping; unlabeled nodes are never touched. |
