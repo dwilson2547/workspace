@@ -134,6 +134,52 @@ saved, so hysteresis is a safety feature, not a tuning knob.
 cluster-admin. **Node identity**: static DHCP reservations so a booting node's identity is
 deterministic before it is Ready; the outlet→node mapping is config, not discovery.
 
+## Power-loss response (UPS integration) — added 2026-12-13
+
+The lab rides several UPSes: 1500 VA unit(s) on the core circuits (Epyc box, unraid archive, the
+10 TB temp-storage box) and a handful of 600 VA units on everything else (⬜ confirm exact
+circuit topology — which nodes share which UPS — at bring-up; the operator needs that mapping).
+Today, extended outages rudely power off the cluster when nobody is home. The operator's mandate
+extends from "save idle watts" to **"keep the outage boring"**: watch the UPSes via NUT
+(Network UPS Tools) and run a tiered graceful-shutdown ladder as batteries drain — the same
+drain→button→verify machinery as scale-down, applied under time pressure. A bigger
+extended-runtime unit (car-battery / deep-cycle bank) is being considered for the core circuit;
+the only software requirement for that purchase is a **NUT-compatible protocol** (native
+`usbhid-ups` support or a documented vendor driver) — verify before buying ⬜.
+
+**NUT topology.** Each UPS gets a NUT driver + `upsd` on a small always-on host near it (the
+nearest node, a Pi, or USB passthrough into a VM). The operator config registers the `upsd`
+endpoints; `PowerNode.spec.ups` maps every node to its circuit. NUT exposes `ups.status`
+(`OL`/`OB`/`LB`), `battery.charge`, and `battery.runtime` (estimated minutes at present load) —
+**the ladder keys on `battery.runtime`, not on charge percentage**, because runtime reflects
+actual load. As a backstop, nodes also run local `upsmon` slaves against their circuit's `upsd`:
+if the operator itself is dead, low-battery still shuts each host down the traditional way. The
+operator is the coordinated response; local upsmon is the safety net underneath it.
+
+**Outage detection.** Utility failure is confirmed when ≥ 2 UPSes report `OB`, or one holds `OB`
+> 30 s (⬜ tune) — a single flapping unit is noise, several going on battery together is an
+outage. Hysteresis on return too: `OL` held > N min before the ladder stands down.
+
+**The tier ladder** (thresholds tunable per circuit; defaults):
+
+| Trigger (min runtime left) | Action |
+|---|---|
+| < 30 | Drain + button-off all elastic worker nodes. They're on the 600 VA units, so this immediately stretches everyone else's runtime. |
+| < 15 | Tier-2 service nodes (label `power.d/tier=2`). |
+| < 8 | Coordinate storage shutdowns — the unraid/archive boxes run their own NUT shutdowns for their attached storage; the operator triggers/stays out of their path as appropriate. |
+| LB on any critical circuit | The operator stops issuing commands; the Epyc host's local `upsmon` shuts it down. **The relay is never used on tier-0 / control-plane circuits.** |
+
+**Recovery semantics — the rule that makes restore automatic where it should be.** An emergency
+shutdown chooses what happens to the relay per tier: **open the relay** for elastic/low tiers
+(the node stays off when mains returns and comes back later via the normal scale-up path), but
+**button-shutdown with the relay left closed** for services that should self-recover — with the
+relay closed and "startup when power received" enabled, mains returning *is* the wake-up call,
+and the node boots unattended. Restore after an outage needs nobody home.
+
+**During an outage the operator must keep its own tools alive**: the strip MCU, the core network
+switch, the NUT hosts, and the operator's host must all sit on UPS circuits. The MCU design rule
+extends: never powered from an outlet it controls, and always on the core circuit.
+
 ## Failure modes
 
 | Failure | Response |
@@ -145,6 +191,9 @@ deterministic before it is Ready; the outlet→node mapping is config, not disco
 | Operator pod dies | Nothing changes — CRD is the source of truth, reconcile is stateless. |
 | MCU reboot / firmware flash | Normally-ON relay module keeps outlets live; operator resyncs from sense readings. |
 | Node boots but never rejoins | Ready timeout → alert, power back down. |
+| UPS flaps OB (utility blip) | Outage confirmation requires ≥2 UPSes or a held OB window; ladder stands down on sustained OL. |
+| NUT server unreachable during an outage | Operator freezes coordinated actions + alerts; local `upsmon` slaves remain the per-host backstop. |
+| UPS lies about runtime (aged batteries) | Runtime estimates are advisory; `LB` from the UPS itself is authoritative for the final step. Periodic self-tests via NUT. |
 | Someone plugs a critical node into a managed outlet | Guard is the `managed` label + PowerNode mapping; unlabeled nodes are never touched. |
 
 ## Thin-client node profile
@@ -160,7 +209,7 @@ hardware (verified against Dell spec pages and listings 2026-12-13):
 | RAM | 2 GB soldered, non-upgradeable | 4 GB DDR3 | DDR4 SODIMM, expandable (ships 8 GB 2x4 GB; slot count per chassis ⬜ verify) |
 | Storage | 8 GB eMMC | 16 GB flash | M.2 SATA, upgradeable |
 | Power | 5 V brick, ~4–5 W idle | 65 W-class brick, idle ⬜ verify | idle ⬜ verify (Gemini Lake idles low) |
-| Street price (eBay) | ~$40 | ~$33/unit (lots of 5 at $165) | ~$55 observed |
+| Street price (eBay) | ~$40 | ~$33/unit (lots of 5 at $165) | ~$50–70 ✅ (multiple listings; $70 with 8 GB RAM + 32 GB SSD) |
 
 **RAM is the binding constraint, so the 5010 is the better agent node** despite the older CPU:
 ≈3 GB usable per node vs ≈1.5 GB doubles what each elastic node can actually run, and 16 GB flash
@@ -172,9 +221,10 @@ The **Wyse 5020** (quad-core G-Series SoC 1.5 GHz, same 4 GB / 16–32 GB class,
 5000-series page) is the middle option — the 5010's RAM/storage with twice the cores. ⬜ verify
 AES-NI and idle draw before preferring it.
 
-If the ~$55 5070 listings are real with RAM, it's the end-state node: fastest of the three, AES-NI,
-and the only one where RAM and storage are upgrades rather than ceilings. The 5010 remains the
-cheapest way to fill the pool; the 3040 is dominated unless a 2 GB node is genuinely enough.
+**Confirmed choice (2026-12-13): the 5070 at the $50–70 range is the pool node**, the $70 / 8 GB /
+32 GB configuration in particular. Fastest of the three, AES-NI, and the only one where RAM and
+storage are upgrades rather than ceilings. The 5010 remains the cheapest bulk option; the 3040
+is dominated.
 
 **Bring-up strategy (2026-12-13): prove the concept on spare desktops first; no Dell purchases
 until it works.** The pool already supports heterogeneous nodes, and desktops are a *better*
@@ -202,3 +252,5 @@ capacity — one OptiPlex micro still out-computes five of them.
 3. **Scale-up on trigger** — BIOS auto-boot verified on the desktops, Ready wait, mapping table.
 4. **Full capacity-driven autoscaling** — idle/pending signals, flap guards, alerting integration
    with the existing cluster-alerts stack; only then consider Wyse purchases to fill the pool.
+5. **UPS integration** — NUT registration, circuit mapping, tier ladder, local-upsmon backstop;
+   verified with a controlled pull-the-plug drill while watching the ladder fire in order.
