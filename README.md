@@ -115,7 +115,6 @@ The workspace is built to be worked on with coding agents. Skills live in
 | 🔒 **scrape-job-manager** | Kubernetes operator for scheduled scrapers: Scraper, ScrapeJob and ScrapePool resources, balanced across a period with per-scraper serialisation, plus a web UI. |
 | [**scrape-stack**](https://github.com/dwilson2547/scrape_stack) | The shared scraping service suite: HTTP response cache, request permits and rate limiting, egress routing and monitoring, as one compose stack or Helm chart. |
 | [**slashdot-news-archive**](web-scrapers/slashdot-news-archive) | Daily scraper for the [Slashdot](https://slashdot.org/) homepage firehose. Fetches `https://slashdot.org/` (and `?page=N` to fill gaps), parses every story —… |
-| 🔒 **web-workflows** | Browser workflow automation: an MV3 Chrome extension as sensor/actuator, with a self-hosted backend owning state, the job queue and downloads. |
 
 #### Robotics & 3D scanning
 
