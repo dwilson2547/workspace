@@ -332,15 +332,17 @@ A future `meta/` checker will flag drift. Until then, a project conforms when:
 - The Obsidian vault as a knowledge tier is **retired**, not deferred (§5). Nothing migrates to it.
   Human-prose material that still exists in-repo (`wiki`, `auto-doc`) stays in-repo so
   `doc-indexer` can reach it.
-- **web-workflows infra migration to the private convention** — moved 2026-12 from
-  `web-scrapers/web-workflows` (submodule) to `private/private/web-workflows` (plain folder; old
-  history archived in the frozen `dwilson2547/web-workflows` remote). The *deployment* still
-  violates the private rules: it is an Argo app (`infra/cluster-config/argocd/web-workflows.yaml`),
-  runs in its own `web-workflows` namespace with a postgres volume-backup in cluster-config, and is
-  named across public infra docs (alerting, runbooks, postgres_backup, operating_standard,
-  lan_dns_and_vpn, CHANGELOG, TODO). Owed: hand-applied manifests in the `private` namespace
-  (PVC/backup move included), removal of the Argo app + example-secrets, and scrubbing/anonymizing
-  every public mention. Touches the live cluster — deliberate, separate task.
+- ~~**web-workflows infra migration to the private convention**~~ — **done 2026-12-14.** Moved
+  from `web-scrapers/web-workflows` (submodule) to `private/private/web-workflows` (plain folder;
+  old history archived in the frozen `dwilson2547/web-workflows` remote). The deployment is now
+  hand-applied from the project's `k8s/` in the `private` namespace: the Argo app, the old
+  namespace and the example-secrets template are gone from cluster-config; the volume-backup
+  entry (same PV, so the TrueNAS subdir and backup history are unchanged), the
+  `webworkflows.local` DNS zone and the homepage entry stay (functional names); incident docs and
+  alert backtest prose are anonymized ("a private project"). Migration write-up with the four
+  traps (app-of-apps resurrection, Released-PV provisioning race, immutable PV csi spec, Argo
+  rbac reconcile on a deleted namespace): `web-workflows/docs/issues/2026_12_14_migration_to_private_namespace.md`
+  in the private submodule.
 
 ---
 
