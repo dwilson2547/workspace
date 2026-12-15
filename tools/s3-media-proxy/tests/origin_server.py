@@ -18,6 +18,7 @@ from pathlib import Path
 
 def make_handler(serve_dir: str) -> type[BaseHTTPRequestHandler]:
     root = Path(serve_dir)
+    flaky_state = {"cut_off": True}  # first un-ranged GET of flaky.mp4 drops
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -102,6 +103,25 @@ def make_handler(serve_dir: str) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Content-Length", str(end - start + 1))
                 self.end_headers()
                 self.wfile.write(body[start:end + 1])
+                return
+
+            # flaky.mp4: the first un-ranged GET is cut off mid-body, like
+            # a CDN connection reset during a large download — the proxy's
+            # seed must resume with a Range request and complete anyway
+            if name == "flaky.mp4" and flaky_state["cut_off"]:
+                flaky_state["cut_off"] = False
+                half = len(body) // 2
+                self.send_response(200)
+                if cc:
+                    self.send_header("Cache-Control", cc)
+                self.send_header("Content-Type", self.guess_type(name))
+                self.send_header("ETag", etag)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body[:half])
+                self.wfile.flush()
+                self.close_connection = True
                 return
 
             self.send_response(200)

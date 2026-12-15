@@ -168,6 +168,26 @@ class S3Store:
         except (ClientError, BotoCoreError) as exc:
             raise StoreUnavailable(str(exc)) from exc
 
+    def put_stream(self, url: str, meta: dict[str, Any],
+                   fileobj: Any, size: int) -> None:
+        """Store from a seekable file-like (seed downloads buffer big files
+        on disk, not in RAM). upload_fileobj switches to multipart for
+        large objects."""
+        try:
+            fileobj.seek(0)
+            self.client.upload_fileobj(
+                fileobj, Bucket=self.config.bucket, Key=self.body_key(url)
+            )
+            meta["size"] = size
+            self.client.put_object(
+                Bucket=self.config.bucket,
+                Key=self.meta_key(url),
+                Body=json.dumps(meta).encode("utf-8"),
+                ContentType="application/json",
+            )
+        except (ClientError, BotoCoreError) as exc:
+            raise StoreUnavailable(str(exc)) from exc
+
     def touch_meta(self, url: str, meta: dict[str, Any]) -> None:
         """Update metadata only (post-304 revalidation refresh)."""
         try:

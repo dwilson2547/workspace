@@ -294,6 +294,10 @@ class MediaCacheAddon:
             return None  # HEAD unsupported or transient — the GET decides
 
     def _seed_sync(self, url: str) -> bool:
+        """Download the full body, resuming from the byte offset when an
+        attempt is interrupted (CDN resets and stalls are routine for big
+        files on throttled hosts). Buffers to disk (spills past 64 MB), so
+        a near-cap video never sits whole in RAM."""
         if self.store.get_meta(url) is not None:
             return True  # raced with a normal full GET; already cached
         if self._seed_preflight(url) is False:
@@ -302,55 +306,136 @@ class MediaCacheAddon:
                 f"{url[:100]}"
             )
             return False
-        req = urllib.request.Request(
-            url, headers={"User-Agent": SEED_UA, "Accept": "*/*"}
+
+        import tempfile
+
+        max_bytes = self.config.max_cache_bytes
+        buf = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024)
+        received = 0
+        expected: Optional[int] = None
+        content_type: Optional[str] = None
+        resp_headers: Any = None
+
+        for attempt in range(1, self.config.seed_attempts + 1):
+            headers = {"User-Agent": SEED_UA, "Accept": "*/*"}
+            if received:
+                # resume from where the last attempt was cut off
+                headers["Range"] = f"bytes={received}-"
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    if resp.status not in (200, 206):
+                        ctx.log.info(
+                            f"s3-media-proxy: seed aborted "
+                            f"(HTTP {resp.status}) {url[:100]}")
+                        return False
+                    if resp.status == 206 and received:
+                        pass  # resumed as asked
+                    elif resp.status == 206 and not received:
+                        ctx.log.info(
+                            f"s3-media-proxy: seed aborted (unexpected 206) "
+                            f"{url[:100]}")
+                        return False
+                    elif received:
+                        # origin ignored the Range: start over
+                        buf.seek(0)
+                        buf.truncate()
+                        received = 0
+                    ct = resp.headers.get("Content-Type")
+                    if not looks_like_media(url, ct,
+                                            self.config.content_types):
+                        ctx.log.info(
+                            f"s3-media-proxy: seed skipped (not media) "
+                            f"{url[:100]}")
+                        return False
+                    content_type = ct
+                    resp_headers = dict(resp.headers.items())
+                    cl = resp.headers.get("Content-Length")
+                    total: Optional[int] = None
+                    cr = resp.headers.get("Content-Range")
+                    if resp.status == 206 and cr and "/" in cr:
+                        try:
+                            total = int(cr.rsplit("/", 1)[1])
+                        except ValueError:
+                            total = None
+                    elif cl:
+                        try:
+                            total = int(cl)
+                        except ValueError:
+                            total = None
+                    if total is not None:
+                        if total > max_bytes:
+                            ctx.log.info(
+                                f"s3-media-proxy: seed skipped "
+                                f"({total} bytes over cap) {url[:100]}")
+                            return False
+                        expected = total
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        received += len(chunk)
+                        if received > max_bytes:
+                            ctx.log.info(
+                                f"s3-media-proxy: seed skipped (over cap, no "
+                                f"Content-Length) {url[:100]}")
+                            return False
+                        buf.write(chunk)
+                if expected is None or received >= expected:
+                    break  # complete
+                ctx.log.warn(
+                    f"s3-media-proxy: seed attempt {attempt} short read "
+                    f"({received}/{expected} bytes), resuming {url[:100]}")
+            except Exception as exc:
+                if received and attempt < self.config.seed_attempts:
+                    time.sleep(min(attempt, 3))  # brief backoff before resume
+                    ctx.log.warn(
+                        f"s3-media-proxy: seed attempt {attempt} interrupted "
+                        f"at {received} bytes ({exc}); resuming {url[:100]}")
+                    continue
+                if received:
+                    ctx.log.warn(
+                        f"s3-media-proxy: seed failed after {attempt} "
+                        f"attempts, {received} bytes ({exc}) {url[:100]}")
+                    return False
+                # nothing received at all — could be transient
+                if attempt < self.config.seed_attempts:
+                    continue
+                ctx.log.warn(
+                    f"s3-media-proxy: seed failed ({exc}) {url[:100]}")
+                return False
+        else:
+            ctx.log.warn(
+                f"s3-media-proxy: seed incomplete after "
+                f"{self.config.seed_attempts} attempts, giving up on "
+                f"{url[:100]}")
+            return False
+
+        now = time.time()
+        lifetime = freshness_lifetime(
+            resp_headers.get("Cache-Control") if resp_headers else None,
+            resp_headers.get("Expires") if resp_headers else None,
+            resp_headers.get("Date") if resp_headers else None,
         )
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            if resp.status != 200:
-                return False
-            content_type = resp.headers.get("Content-Type")
-            if not looks_like_media(url, content_type,
-                                    self.config.content_types):
-                return False
-            content_length = resp.headers.get("Content-Length")
-            if content_length and int(content_length) > \
-                    self.config.max_cache_bytes:
-                return False  # too big to cache — skip before reading the body
-            body = resp.read(self.config.max_cache_bytes + 1)
-            if len(body) > self.config.max_cache_bytes:
-                ctx.log.info(
-                    f"s3-media-proxy: seed skipped (>{self.config.max_cache_bytes}"
-                    f" bytes, no Content-Length) {url[:100]}"
-                )
-                return False  # too big to cache
-            now = time.time()
-            lifetime = freshness_lifetime(
-                resp.headers.get("Cache-Control"),
-                resp.headers.get("Expires"),
-                resp.headers.get("Date"),
-            )
-            headers = {k: v for k, v in resp.headers.items()
-                       if k.lower() not in HOP_BY_HOP}
-            etag = resp.headers.get("ETag")
-            last_modified = resp.headers.get("Last-Modified")
-            cache_control = resp.headers.get("Cache-Control")
         meta = {
             "url": url,
             "status": 200,
-            "size": len(body),
+            "size": received,
             "stored_at": now,
             "expires_at": (now + lifetime) if lifetime is not None else None,
-            "etag": etag,
-            "last_modified": last_modified,
+            "etag": (resp_headers or {}).get("ETag"),
+            "last_modified": (resp_headers or {}).get("Last-Modified"),
             "content_type": content_type,
-            "cache_control": cache_control,
-            "headers": headers,
+            "cache_control": (resp_headers or {}).get("Cache-Control"),
+            "headers": {k: v for k, v in (resp_headers or {}).items()
+                        if k.lower() not in HOP_BY_HOP},
         }
-        self.store.put(url, meta, body)
+        self.store.put_stream(url, meta, buf, received)
+        buf.close()
         self.stats["seeded"] += 1
-        self.stats["stored_bytes"] += len(body)
+        self.stats["stored_bytes"] += received
         ctx.log.info(
-            f"s3-media-proxy: seeded {url[:100]} ({len(body)} bytes)"
+            f"s3-media-proxy: seeded {url[:100]} ({received} bytes)"
         )
         return True
 

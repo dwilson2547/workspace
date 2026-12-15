@@ -87,6 +87,7 @@ def origin(tmp_path_factory):
     (d / "nostore.png").write_bytes(b"PRIVATE-NEVER-CACHE" + b"z" * 32)
     (d / "nostore.png.cc").write_text("no-store")
     (d / "video.mp4").write_bytes(b"MP4DATA" + b"v" * 2048)
+    (d / "flaky.mp4").write_bytes(b"FLAKYVIDEO" + b"f" * 4096)
     (d / "octet.mp4").write_bytes(b"OCTET-VIDEO" + b"o" * 2048)
     (d / "octet.mp4.cc").write_text("max-age=3600")
     (d / "page.html").write_bytes(b"<html>not media</html>")
@@ -308,6 +309,35 @@ class TestSecondLevelCache:
             assert store.get_body(f"{base}/short.png") == body
         finally:
             (d / "short.png").write_bytes(b"SHORTLIVED-CONTENT-v1" + b"y" * 32)
+
+    def test_seed_resumes_after_interrupted_download(self, proxy, origin,
+                                                      store):
+        """Regression for big-file CDN drops: the origin cuts the first
+        un-ranged GET of flaky.mp4 off at half the body. The seed must
+        resume with a Range request, assemble the full file, and store
+        it byte-exact."""
+        d, base = origin
+        full = (d / "flaky.mp4").read_bytes()
+
+        status, headers, body = curl(proxy, f"{base}/flaky.mp4",
+                                    "-H", "Range: bytes=0-99")
+        assert status == 206
+        assert headers.get("x-s3-media-cache") == "bypass"
+
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if store.get_meta(f"{base}/flaky.mp4") is not None:
+                break
+            time.sleep(0.5)
+        meta = store.get_meta(f"{base}/flaky.mp4")
+        assert meta is not None, "seed never completed after the cutoff"
+        assert meta["size"] == len(full)
+        assert store.get_body(f"{base}/flaky.mp4") == full
+
+        status, headers, body = curl(proxy, f"{base}/flaky.mp4",
+                                    "-H", "Range: bytes=0-99")
+        assert headers.get("x-s3-media-cache") == "hit-range"
+        assert body == full[:100]
 
     def test_head_rejecting_octet_stream_origin_still_caches(self, proxy,
                                                              origin, store):

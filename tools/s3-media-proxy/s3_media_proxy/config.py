@@ -46,6 +46,9 @@ class Config:
     seed_ranges: bool = True
     # max concurrent background seed fetches (each is a full-file download)
     seed_concurrency: int = 3
+    # attempts per seed before giving up (retries resume from the byte
+    # offset where the previous attempt was interrupted)
+    seed_attempts: int = 5
     # proxy listen port (used by run.sh / mitmdump)
     proxy_port: int = 8080
 
@@ -80,5 +83,6 @@ class Config:
             in ("1", "true", "yes"),
             seed_concurrency=_int(
                 "S3MP_SEED_CONCURRENCY", cls.seed_concurrency),
+            seed_attempts=_int("S3MP_SEED_ATTEMPTS", cls.seed_attempts),
             proxy_port=_int("S3MP_PROXY_PORT", cls.proxy_port),
         )
