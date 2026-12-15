@@ -1,0 +1,12 @@
+# Workspace-level Vibe hooks.
+# Docs: the triage-doc reminder is a passive notification hook — it never
+# blocks or injects messages. It pings a Windows toast only when commits made
+# during the session look like genuine fix work AND touched no documentation.
+
+[[hooks]]
+name = "triage-doc-reminder"
+type = "notification"
+match = "turn_completed"
+command = "python3 .vibe/hooks/triage_doc_reminder.py"
+timeout = 45.0
+description = "Toast when this session landed fix commits with no triage/issue doc"
