@@ -40,7 +40,8 @@ from s3_media_proxy.policy import (
 )
 from s3_media_proxy.store import S3Store, StoreUnavailable
 
-DEBUG_HEADER = "X-S3-Media-Cache"
+DEBUG_HEADER = "x-s3-media-cache"  # lowercase: mitmproxy logs a complaint
+#                                          for uppercase headers on HTTP/2
 SEED_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/120 Safari/537.36"
@@ -54,10 +55,11 @@ class MediaCacheAddon:
         self.store = store or S3Store(self.config)
         self._ok = False
         self._seeding: set[str] = set()
+        self._seed_skip: set[str] = set()  # URLs proven not worth caching
         self._seed_sem = asyncio.Semaphore(self.config.seed_concurrency)
         self.stats = {"hit": 0, "hit-range": 0, "miss": 0, "revalidated": 0,
-                      "bypass": 0, "seeded": 0, "stored_bytes": 0,
-                      "served_bytes": 0}
+                      "bypass": 0, "seeded": 0, "seed-skipped": 0,
+                      "stored_bytes": 0, "served_bytes": 0}
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -194,7 +196,8 @@ class MediaCacheAddon:
                         flow, meta, start, end, total, body)
                     return
                 # unsatisfiable/multi-range: fall through to origin
-            elif meta is None and self.config.seed_ranges:
+            elif meta is None and self.config.seed_ranges and \
+                    req.pretty_url not in self._seed_skip:
                 # not cached yet: seed the full body in the background so
                 # subsequent range requests (and scrubbing) come from S3
                 asyncio.get_running_loop().create_task(
@@ -237,38 +240,84 @@ class MediaCacheAddon:
         from the origin, and store it. The triggering request itself goes to
         the origin normally; this makes every later range request cacheable.
         Concurrency is capped so a fast scroll through many videos doesn't
-        saturate the connection with parallel full-file fetches."""
-        if url in self._seeding:
+        saturate the connection with parallel full-file fetches.
+
+        A URL that turns out uncacheable (non-media, too big, error) is
+        remembered in _seed_skip for the rest of the session — otherwise
+        every range request of a long video would re-trigger a doomed
+        full-file download and eat the connection."""
+        if url in self._seeding or url in self._seed_skip:
             return
         self._seeding.add(url)
+        stored = False
         try:
             async with self._seed_sem:
-                await asyncio.to_thread(self._seed_sync, url)
+                stored = await asyncio.to_thread(self._seed_sync, url)
         except Exception as exc:  # never break the event loop
             ctx.log.warn(f"s3-media-proxy: seed failed for {url}: {exc}")
         finally:
             self._seeding.discard(url)
+        if not stored:
+            self._seed_skip.add(url)
+            self.stats["seed-skipped"] += 1
 
-    def _seed_sync(self, url: str) -> None:
+    def _seed_preflight(self, url: str) -> Optional[bool]:
+        """HEAD the URL and decide without committing download bandwidth.
+        True: worth fetching. False: definitely not cacheable. None: HEAD
+        unavailable (or unclear) — fall through to a capped GET."""
+        req = urllib.request.Request(
+            url, method="HEAD",
+            headers={"User-Agent": SEED_UA, "Accept": "*/*"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as head:
+                if head.status != 200:
+                    return False
+                ct = head.headers.get("Content-Type")
+                if ct and not is_media_content_type(
+                        ct, self.config.content_types):
+                    return False
+                cl = head.headers.get("Content-Length")
+                if cl:
+                    try:
+                        if int(cl) > self.config.max_cache_bytes:
+                            return False
+                    except ValueError:
+                        pass
+                return True
+        except Exception:
+            return None  # some origins reject HEAD; the GET decides
+
+    def _seed_sync(self, url: str) -> bool:
         if self.store.get_meta(url) is not None:
-            return  # raced with a normal full GET; already cached
+            return True  # raced with a normal full GET; already cached
+        if self._seed_preflight(url) is False:
+            ctx.log.info(
+                f"s3-media-proxy: seed skipped (HEAD says uncacheable) "
+                f"{url[:100]}"
+            )
+            return False
         req = urllib.request.Request(
             url, headers={"User-Agent": SEED_UA, "Accept": "*/*"}
         )
         with urllib.request.urlopen(req, timeout=120) as resp:
             if resp.status != 200:
-                return
+                return False
             content_type = resp.headers.get("Content-Type")
             if not is_media_content_type(content_type,
                                          self.config.content_types):
-                return
+                return False
             content_length = resp.headers.get("Content-Length")
             if content_length and int(content_length) > \
                     self.config.max_cache_bytes:
-                return  # too big to cache — skip before reading the body
+                return False  # too big to cache — skip before reading the body
             body = resp.read(self.config.max_cache_bytes + 1)
             if len(body) > self.config.max_cache_bytes:
-                return  # too big to cache
+                ctx.log.info(
+                    f"s3-media-proxy: seed skipped (>{self.config.max_cache_bytes}"
+                    f" bytes, no Content-Length) {url[:100]}"
+                )
+                return False  # too big to cache
             now = time.time()
             lifetime = freshness_lifetime(
                 resp.headers.get("Cache-Control"),
@@ -298,6 +347,7 @@ class MediaCacheAddon:
         ctx.log.info(
             f"s3-media-proxy: seeded {url[:100]} ({len(body)} bytes)"
         )
+        return True
 
     async def response(self, flow: http.HTTPFlow) -> None:
         if not self._ok:

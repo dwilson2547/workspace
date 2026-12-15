@@ -118,6 +118,11 @@ A `docker-compose.yml` is included if you want a standing local MinIO on
   scrolling doesn't saturate the connection. `S3MP_SEED_RANGES=0` disables
   seeding. Tradeoff: the first watch of each video costs roughly double
   bandwidth, and only media up to `S3MP_MAX_CACHE_BYTES` gets cached.
+- Seeds are decided by a HEAD preflight (type + size) before any download
+  bandwidth is committed, and a URL that proves uncacheable (too big,
+  non-media, error) is negatively cached for the session — without this,
+  every range request of an over-cap video re-triggered a doomed full-file
+  download, which is what stalls long videos.
 - Signed/authenticated media URLs (query-signature CDNs) cache per-URL, so
   signature rotation defeats reuse for those.
 - MSE video chunks often arrive via XHR/fetch with short or absent freshness
