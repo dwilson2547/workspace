@@ -73,11 +73,45 @@ def freshness_lifetime(cache_control: str | None, expires: str | None,
     return None
 
 
+GENERIC_TYPES = {
+    "application/octet-stream",
+    "binary/octet-stream",
+    "application/binary",
+}
+
+# extensions trusted as media when the origin only says "octet-stream"
+# (file-host CDNs like bunkr serve videos this way)
+MEDIA_EXTENSIONS = (
+    ".mp4", ".m4s", ".webm", ".mkv", ".mov", ".avi", ".ts", ".flv",
+    ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac",
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".svg",
+    ".ico", ".woff", ".woff2", ".ttf", ".otf",
+)
+
+
 def is_media_content_type(content_type: str | None, media_prefixes: list[str]) -> bool:
     if not content_type:
         return False
     ct = content_type.split(";")[0].strip().lower()
     return any(ct.startswith(prefix) for prefix in media_prefixes)
+
+
+def looks_like_media(url: str, content_type: str | None,
+                     media_prefixes: list[str]) -> bool:
+    """Media check with a filename-extension fallback for generic types.
+
+    Some CDNs (signed-URL file hosts) serve videos as
+    application/octet-stream; the URL path is the only media signal."""
+    if is_media_content_type(content_type, media_prefixes):
+        return True
+    if content_type:
+        ct = content_type.split(";")[0].strip().lower()
+        if ct in GENERIC_TYPES:
+            from urllib.parse import urlparse
+
+            path = urlparse(url).path.lower()
+            return path.endswith(MEDIA_EXTENSIONS)
+    return False
 
 
 def is_cacheable_request(method: str, scheme: str) -> bool:
@@ -121,14 +155,14 @@ def parse_range(value: str | None, total: int) -> Optional[tuple[int, int]]:
     return start, min(end, total - 1)
 
 
-def is_cacheable_response(status_code: int, content_type: str | None,
+def is_cacheable_response(url: str, status_code: int, content_type: str | None,
                           cache_control: str | None,
                           media_prefixes: list[str],
                           body_len: int, max_cache_bytes: int) -> bool:
     """Only 200 media responses that aren't marked no-store get persisted."""
     if status_code != 200:
         return False
-    if not is_media_content_type(content_type, media_prefixes):
+    if not looks_like_media(url, content_type, media_prefixes):
         return False
     if cache_control and "no-store" in parse_cache_control(cache_control):
         return False

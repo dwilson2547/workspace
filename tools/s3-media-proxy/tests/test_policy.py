@@ -9,6 +9,7 @@ from s3_media_proxy.policy import (
     is_cacheable_request,
     is_cacheable_response,
     is_fresh,
+    looks_like_media,
     must_always_revalidate,
     parse_cache_control,
     parse_range,
@@ -132,41 +133,87 @@ class TestParseRange:
 
 
 class TestCacheableResponse:
+    URL = "https://cdn.example/file.png"
+    MP4_URL = "https://cdn.example/storage/file.mp4?token=abc"
+
     def test_media_200(self):
         assert is_cacheable_response(
-            200, "image/png", "max-age=3600", MEDIA, 1000, 10_000
+            self.URL, 200, "image/png", "max-age=3600", MEDIA, 1000, 10_000
         )
 
     def test_html_rejected(self):
         assert not is_cacheable_response(
-            200, "text/html", None, MEDIA, 1000, 10_000
+            self.URL, 200, "text/html", None, MEDIA, 1000, 10_000
         )
 
     def test_no_store_rejected(self):
         assert not is_cacheable_response(
-            200, "image/png", "max-age=3600, no-store", MEDIA, 1000, 10_000
+            self.URL, 200, "image/png", "max-age=3600, no-store", MEDIA,
+            1000, 10_000
         )
 
     def test_304_not_stored(self):
         assert not is_cacheable_response(
-            304, "image/png", None, MEDIA, 0, 10_000
+            self.URL, 304, "image/png", None, MEDIA, 0, 10_000
         )
 
     def test_size_cap(self):
         assert not is_cacheable_response(
-            200, "video/mp4", None, MEDIA, 20_000, 10_000
+            self.URL, 200, "video/mp4", None, MEDIA, 20_000, 10_000
         )
 
     def test_no_cache_is_storable(self):
         # no-cache = store but always revalidate, unlike no-store
         assert is_cacheable_response(
-            200, "image/png", "no-cache", MEDIA, 1000, 10_000
+            self.URL, 200, "image/png", "no-cache", MEDIA, 1000, 10_000
         )
 
     def test_charset_suffix_counts_as_media(self):
         assert is_cacheable_response(
-            200, "image/svg+xml; charset=utf-8", None, MEDIA, 100, 10_000
+            self.URL, 200, "image/svg+xml; charset=utf-8", None, MEDIA,
+            100, 10_000
         )
+
+    def test_octet_stream_with_media_extension_is_cached(self):
+        # bunkr-style CDN: generic type, media only visible in the path
+        assert is_cacheable_response(
+            self.MP4_URL, 200, "application/octet-stream", None, MEDIA,
+            1000, 10_000
+        )
+
+    def test_octet_stream_with_non_media_extension_rejected(self):
+        assert not is_cacheable_response(
+            "https://cdn.example/file.zip", 200,
+            "application/octet-stream", None, MEDIA, 1000, 10_000
+        )
+
+    def test_octet_stream_without_extension_rejected(self):
+        assert not is_cacheable_response(
+            "https://cdn.example/download", 200,
+            "application/octet-stream", None, MEDIA, 1000, 10_000
+        )
+
+
+class TestLooksLikeMedia:
+    def test_plain_content_type(self):
+        assert looks_like_media("https://x/a.png", "image/png", MEDIA)
+        assert not looks_like_media("https://x/a.png", "text/html", MEDIA)
+
+    def test_octet_stream_mp4(self):
+        assert looks_like_media(
+            "https://cdn.cr/storage/x.mp4?token=1",
+            "application/octet-stream", MEDIA)
+
+    def test_octet_stream_query_only(self):
+        # media extension must come from the path, not the query string
+        assert not looks_like_media(
+            "https://cdn.cr/download?file=x.mp4",
+            "application/octet-stream", MEDIA)
+
+    def test_real_types_beat_extension(self):
+        # an HTML page named page.mp4 is still not media
+        assert not looks_like_media(
+            "https://x/page.mp4", "text/html", MEDIA)
 
 
 class TestMustAlwaysRevalidate:

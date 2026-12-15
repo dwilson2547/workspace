@@ -87,6 +87,8 @@ def origin(tmp_path_factory):
     (d / "nostore.png").write_bytes(b"PRIVATE-NEVER-CACHE" + b"z" * 32)
     (d / "nostore.png.cc").write_text("no-store")
     (d / "video.mp4").write_bytes(b"MP4DATA" + b"v" * 2048)
+    (d / "octet.mp4").write_bytes(b"OCTET-VIDEO" + b"o" * 2048)
+    (d / "octet.mp4.cc").write_text("max-age=3600")
     (d / "page.html").write_bytes(b"<html>not media</html>")
 
     port = free_port()
@@ -306,6 +308,37 @@ class TestSecondLevelCache:
             assert store.get_body(f"{base}/short.png") == body
         finally:
             (d / "short.png").write_bytes(b"SHORTLIVED-CONTENT-v1" + b"y" * 32)
+
+    def test_head_rejecting_octet_stream_origin_still_caches(self, proxy,
+                                                             origin, store):
+        """Regression for the bunkr CDN pattern: origin rejects HEAD
+        (405, GET/OPTIONS only) and serves the mp4 as
+        application/octet-stream. The seed preflight must fall through to
+        the GET, and the media check must trust the .mp4 extension."""
+        d, base = origin
+        full = (d / "octet.mp4").read_bytes()
+
+        status, headers, body = curl(proxy, f"{base}/octet.mp4",
+                                    "-H", "Range: bytes=0-99")
+        assert status == 206
+        assert headers.get("x-s3-media-cache") == "bypass"
+        assert body == full[:100]
+
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            if store.get_meta(f"{base}/octet.mp4") is not None:
+                break
+            time.sleep(0.5)
+        meta = store.get_meta(f"{base}/octet.mp4")
+        assert meta is not None, "seed never fell through HEAD-405 to GET"
+        assert meta["content_type"] == "application/octet-stream"
+        assert store.get_body(f"{base}/octet.mp4") == full
+
+        status, headers, body = curl(proxy, f"{base}/octet.mp4",
+                                    "-H", "Range: bytes=0-99")
+        assert status == 206
+        assert headers.get("x-s3-media-cache") == "hit-range"
+        assert body == full[:100]
 
 
 class TestHttpsMitm:

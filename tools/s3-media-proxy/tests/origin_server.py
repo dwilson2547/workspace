@@ -115,30 +115,25 @@ def make_handler(serve_dir: str) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(body)
 
         def do_HEAD(self) -> None:  # noqa: N802
-            p = self._path()
-            if not p.is_file():
-                self.send_response(404)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            body = p.read_bytes()
-            name = p.name
-            self.send_response(200)
-            cc = self._cache_control(name)
-            if cc:
-                self.send_header("Cache-Control", cc)
-            self.send_header("Content-Type", self.guess_type(name))
-            self.send_header(
-                "ETag", f'"{hashlib.md5(body).hexdigest()}"')
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Accept-Ranges", "bytes")
+            # reject HEAD like CDNs that only allow GET/OPTIONS (e.g. bunkr's
+            # signed-URL CDN) — the proxy's seed preflight must fall through
+            # to a GET instead of concluding the file is uncacheable
+            self.send_response(405)
+            self.send_header("Allow", "GET, OPTIONS")
+            self.send_header("Content-Length", "0")
             self.end_headers()
 
         def guess_type(self, name: str) -> str:
+            # files named octet* are served as generic octet-stream, like
+            # file-host CDNs that ignore the real media type
+            if name.startswith("octet"):
+                return "application/octet-stream"
             return {
                 ".png": "image/png",
                 ".jpg": "image/jpeg",
                 ".mp4": "video/mp4",
+                ".m4s": "video/iso.segment",
+                ".webm": "video/webm",
                 ".woff2": "font/woff2",
                 ".html": "text/html",
             }.get(Path(name).suffix, "application/octet-stream")

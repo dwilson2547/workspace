@@ -34,7 +34,7 @@ from s3_media_proxy.policy import (
     is_cacheable_request,
     is_cacheable_response,
     is_fresh,
-    is_media_content_type,
+    looks_like_media,
     must_always_revalidate,
     parse_range,
 )
@@ -264,7 +264,12 @@ class MediaCacheAddon:
     def _seed_preflight(self, url: str) -> Optional[bool]:
         """HEAD the URL and decide without committing download bandwidth.
         True: worth fetching. False: definitely not cacheable. None: HEAD
-        unavailable (or unclear) — fall through to a capped GET."""
+        unhelpful — fall through to a capped GET.
+
+        A rejected HEAD (403/405) does NOT mean the file is uncacheable:
+        many CDNs only allow GET/OPTIONS (bunkr's is one). Only a
+        successful HEAD with definitive signals (wrong type, over-cap
+        size) rules the URL out; anything else defers to the GET."""
         req = urllib.request.Request(
             url, method="HEAD",
             headers={"User-Agent": SEED_UA, "Accept": "*/*"},
@@ -272,10 +277,10 @@ class MediaCacheAddon:
         try:
             with urllib.request.urlopen(req, timeout=30) as head:
                 if head.status != 200:
-                    return False
+                    return None  # HEAD rejected — the GET decides
                 ct = head.headers.get("Content-Type")
-                if ct and not is_media_content_type(
-                        ct, self.config.content_types):
+                if ct and not looks_like_media(url, ct,
+                                               self.config.content_types):
                     return False
                 cl = head.headers.get("Content-Length")
                 if cl:
@@ -286,7 +291,7 @@ class MediaCacheAddon:
                         pass
                 return True
         except Exception:
-            return None  # some origins reject HEAD; the GET decides
+            return None  # HEAD unsupported or transient — the GET decides
 
     def _seed_sync(self, url: str) -> bool:
         if self.store.get_meta(url) is not None:
@@ -304,8 +309,8 @@ class MediaCacheAddon:
             if resp.status != 200:
                 return False
             content_type = resp.headers.get("Content-Type")
-            if not is_media_content_type(content_type,
-                                         self.config.content_types):
+            if not looks_like_media(url, content_type,
+                                    self.config.content_types):
                 return False
             content_length = resp.headers.get("Content-Length")
             if content_length and int(content_length) > \
@@ -410,6 +415,7 @@ class MediaCacheAddon:
 
         # everything else: decide whether to tee this response to S3
         cacheable = is_cacheable_response(
+            flow.request.pretty_url,
             response.status_code,
             response.headers.get("content-type"),
             response.headers.get("cache-control"),
