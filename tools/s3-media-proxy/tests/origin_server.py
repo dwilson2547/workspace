@@ -68,8 +68,43 @@ def make_handler(serve_dir: str) -> type[BaseHTTPRequestHandler]:
                 self.end_headers()
                 return
 
-            self.send_response(200)
             cc = self._cache_control(name)
+
+            # single-range support so the e2e can exercise the proxy's
+            # range path against a real origin
+            rng = None
+            if (range_hdr := self.headers.get("Range")) and "," not in range_hdr:
+                spec = range_hdr.strip()
+                if spec.lower().startswith("bytes="):
+                    first, _, last = spec[6:].partition("-")
+                    try:
+                        if first == "":
+                            n = int(last)
+                            start, end = max(0, len(body) - n), len(body) - 1
+                        else:
+                            start = int(first)
+                            end = int(last) if last else len(body) - 1
+                    except ValueError:
+                        start, end = 0, -1
+                    if 0 <= start <= end < len(body):
+                        rng = (start, end)
+
+            if rng is not None:
+                start, end = rng
+                self.send_response(206)
+                if cc:
+                    self.send_header("Cache-Control", cc)
+                self.send_header("Content-Type", self.guess_type(name))
+                self.send_header("ETag", etag)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header(
+                    "Content-Range", f"bytes {start}-{end}/{len(body)}")
+                self.send_header("Content-Length", str(end - start + 1))
+                self.end_headers()
+                self.wfile.write(body[start:end + 1])
+                return
+
+            self.send_response(200)
             if cc:
                 self.send_header("Cache-Control", cc)
             self.send_header("Content-Type", self.guess_type(name))

@@ -14,6 +14,7 @@ import asyncio
 import os
 import sys
 import time
+import urllib.request
 from typing import Any, Optional
 
 # mitmproxy loads this file as a standalone module (__mitmproxy_script__),
@@ -33,11 +34,17 @@ from s3_media_proxy.policy import (
     is_cacheable_request,
     is_cacheable_response,
     is_fresh,
+    is_media_content_type,
     must_always_revalidate,
+    parse_range,
 )
 from s3_media_proxy.store import S3Store, StoreUnavailable
 
 DEBUG_HEADER = "X-S3-Media-Cache"
+SEED_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/120 Safari/537.36"
+)
 
 
 class MediaCacheAddon:
@@ -46,8 +53,10 @@ class MediaCacheAddon:
         self.config = config or Config.from_env()
         self.store = store or S3Store(self.config)
         self._ok = False
-        self.stats = {"hit": 0, "miss": 0, "revalidated": 0, "bypass": 0,
-                      "stored_bytes": 0, "served_bytes": 0}
+        self._seeding: set[str] = set()
+        self.stats = {"hit": 0, "hit-range": 0, "miss": 0, "revalidated": 0,
+                      "bypass": 0, "seeded": 0, "stored_bytes": 0,
+                      "served_bytes": 0}
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -81,6 +90,23 @@ class MediaCacheAddon:
         self.stats[outcome] = self.stats.get(outcome, 0) + 1
         self.stats["served_bytes"] += len(body)
 
+    def _serve_range_from_cache(self, flow: http.HTTPFlow, meta: dict[str, Any],
+                                body: bytes, start: int, end: int) -> None:
+        """Serve one byte range as a 206 slice of the cached full body."""
+        headers = {
+            k: v for k, v in meta.get("headers", {}).items()
+            if k.lower() not in HOP_BY_HOP
+        }
+        headers["Content-Range"] = f"bytes {start}-{end}/{len(body)}"
+        headers["Accept-Ranges"] = "bytes"
+        headers.pop("Content-Length", None)
+        flow.response = http.Response.make(
+            206, body[start:end + 1], headers
+        )
+        flow.response.headers[DEBUG_HEADER] = "hit-range"
+        self.stats["hit-range"] += 1
+        self.stats["served_bytes"] += end - start + 1
+
     def _storeable_meta(self, flow: http.HTTPFlow, response: http.Response,
                         lifetime: Optional[float]) -> dict[str, Any]:
         now = time.time()
@@ -104,11 +130,10 @@ class MediaCacheAddon:
         if not self._ok:
             return
         req = flow.request
-        if not is_cacheable_request(
-            req.method, "range" in req.headers, req.scheme
-        ):
+        if not is_cacheable_request(req.method, req.scheme):
             flow.metadata["s3mp_action"] = "bypass"
             return
+        range_value = req.headers.get("range")
 
         try:
             meta = await asyncio.to_thread(
@@ -117,6 +142,38 @@ class MediaCacheAddon:
         except StoreUnavailable as exc:
             ctx.log.warn(f"s3-media-proxy: meta lookup failed: {exc}")
             return  # passthrough; upstream tee may also fail and warn
+
+        # Range request: video players stream/seek this way. Ranges are
+        # served from the bucket whenever an entry exists and the origin
+        # didn't demand per-request revalidation (no-cache) — media CDN
+        # bodies are effectively immutable, and range revalidation would
+        # require serving a 206 against a 304, which HTTP doesn't express.
+        if range_value:
+            if meta is not None and \
+                    not must_always_revalidate(meta.get("cache_control")):
+                try:
+                    body = await asyncio.to_thread(
+                        self.store.get_body, req.pretty_url
+                    )
+                except StoreUnavailable as exc:
+                    ctx.log.warn(
+                        f"s3-media-proxy: range body fetch failed: {exc}")
+                    return
+                rng = parse_range(range_value, len(body))
+                if rng is not None:
+                    flow.metadata["s3mp_action"] = "hit"
+                    self._serve_range_from_cache(
+                        flow, meta, body, rng[0], rng[1])
+                    return
+                # unsatisfiable/multi-range: fall through to origin
+            elif meta is None and self.config.seed_ranges:
+                # not cached yet: seed the full body in the background so
+                # subsequent range requests (and scrubbing) come from S3
+                asyncio.get_running_loop().create_task(
+                    self._seed(req.pretty_url)
+                )
+            flow.metadata["s3mp_action"] = "bypass"
+            return
 
         if meta is None:
             flow.metadata["s3mp_action"] = "miss"
@@ -144,6 +201,67 @@ class MediaCacheAddon:
             req.headers["if-none-match"] = meta["etag"]
         if meta.get("last_modified"):
             req.headers["if-modified-since"] = meta["last_modified"]
+
+    # -- range seeding -------------------------------------------------------
+
+    async def _seed(self, url: str) -> None:
+        """Fetch the full body of a range-requested media URL once, directly
+        from the origin, and store it. The triggering request itself goes to
+        the origin normally; this makes every later range request cacheable."""
+        if url in self._seeding:
+            return
+        self._seeding.add(url)
+        try:
+            await asyncio.to_thread(self._seed_sync, url)
+        except Exception as exc:  # never break the event loop
+            ctx.log.warn(f"s3-media-proxy: seed failed for {url}: {exc}")
+        finally:
+            self._seeding.discard(url)
+
+    def _seed_sync(self, url: str) -> None:
+        if self.store.get_meta(url) is not None:
+            return  # raced with a normal full GET; already cached
+        req = urllib.request.Request(
+            url, headers={"User-Agent": SEED_UA, "Accept": "*/*"}
+        )
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            if resp.status != 200:
+                return
+            content_type = resp.headers.get("Content-Type")
+            if not is_media_content_type(content_type,
+                                         self.config.content_types):
+                return
+            body = resp.read(self.config.max_cache_bytes + 1)
+            if len(body) > self.config.max_cache_bytes:
+                return  # too big to cache
+            now = time.time()
+            lifetime = freshness_lifetime(
+                resp.headers.get("Cache-Control"),
+                resp.headers.get("Expires"),
+                resp.headers.get("Date"),
+            )
+            headers = {k: v for k, v in resp.headers.items()
+                       if k.lower() not in HOP_BY_HOP}
+            etag = resp.headers.get("ETag")
+            last_modified = resp.headers.get("Last-Modified")
+            cache_control = resp.headers.get("Cache-Control")
+        meta = {
+            "url": url,
+            "status": 200,
+            "stored_at": now,
+            "expires_at": (now + lifetime) if lifetime is not None else None,
+            "etag": etag,
+            "last_modified": last_modified,
+            "content_type": content_type,
+            "cache_control": cache_control,
+            "headers": headers,
+        }
+        self.store.put(url, meta, body)
+        self.stats["seeded"] += 1
+        self.stats["stored_bytes"] += len(body)
+        ctx.log.info(
+            f"s3-media-proxy: seeded {url[:100]} ({len(body)} bytes)"
+        )
 
     async def response(self, flow: http.HTTPFlow) -> None:
         if not self._ok:

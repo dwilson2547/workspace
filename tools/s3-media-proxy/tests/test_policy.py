@@ -11,6 +11,7 @@ from s3_media_proxy.policy import (
     is_fresh,
     must_always_revalidate,
     parse_cache_control,
+    parse_range,
 )
 
 MEDIA = ["image/", "video/", "audio/", "font/"]
@@ -71,16 +72,63 @@ class TestIsFresh:
 
 class TestCacheableRequest:
     def test_get_ok(self):
-        assert is_cacheable_request("GET", False, "https")
+        assert is_cacheable_request("GET", "https")
 
     def test_post_rejected(self):
-        assert not is_cacheable_request("POST", False, "https")
+        assert not is_cacheable_request("POST", "https")
 
-    def test_range_bypassed(self):
-        assert not is_cacheable_request("GET", True, "https")
+    def test_range_requests_allowed(self):
+        # ranges are served as slices from the cached body now
+        assert is_cacheable_request("GET", "https")
 
     def test_other_schemes_bypassed(self):
-        assert not is_cacheable_request("GET", False, "ftp")
+        assert not is_cacheable_request("GET", "ftp")
+
+
+class TestParseRange:
+    # producer notes: browsers probe with bytes=0-, seek with bytes=N-,
+    # tail with bytes=-N; multi-part ranges exist but are deliberately
+    # not served; unsatisfiable ranges must fall through to the origin.
+    def test_open_ended_from_zero(self):
+        assert parse_range("bytes=0-", 1000) == (0, 999)
+
+    def test_open_ended_from_offset(self):
+        assert parse_range("bytes=100-", 1000) == (100, 999)
+
+    def test_bounded(self):
+        assert parse_range("bytes=10-49", 1000) == (10, 49)
+
+    def test_end_clamped_to_total(self):
+        assert parse_range("bytes=990-5000", 1000) == (990, 999)
+
+    def test_suffix_form(self):
+        assert parse_range("bytes=-10", 1000) == (990, 999)
+
+    def test_suffix_larger_than_body(self):
+        assert parse_range("bytes=-5000", 1000) == (0, 999)
+
+    def test_multi_range_rejected(self):
+        assert parse_range("bytes=0-1,5-9", 1000) is None
+
+    def test_unsatisfiable_start(self):
+        assert parse_range("bytes=1000-", 1000) is None
+
+    def test_inverted_rejected(self):
+        assert parse_range("bytes=50-10", 1000) is None
+
+    def test_absent(self):
+        assert parse_range(None, 1000) is None
+
+    def test_not_bytes_unit(self):
+        assert parse_range("items=0-10", 1000) is None
+
+    def test_garbage(self):
+        assert parse_range("bytes=abc-", 1000) is None
+        assert parse_range("bytes=-", 1000) is None
+        assert parse_range("bytes=-0", 1000) is None
+
+    def test_empty_body(self):
+        assert parse_range("bytes=0-", 0) is None
 
 
 class TestCacheableResponse:

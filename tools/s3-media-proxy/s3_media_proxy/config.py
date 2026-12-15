@@ -41,6 +41,9 @@ class Config:
     max_cache_bytes: int = 100 * 1024 * 1024
     # create the bucket if it does not exist (convenient for dev MinIO)
     create_bucket: bool = True
+    # fetch the full body of an uncached media URL when a Range request
+    # arrives (video players), so later ranges are served from S3
+    seed_ranges: bool = True
     # proxy listen port (used by run.sh / mitmdump)
     proxy_port: int = 8080
 
@@ -67,6 +70,10 @@ class Config:
             max_cache_bytes=_int("S3MP_MAX_CACHE_BYTES", cls.max_cache_bytes),
             create_bucket=os.environ.get(
                 "S3MP_CREATE_BUCKET", "1" if cls.create_bucket else "0"
+            )
+            in ("1", "true", "yes"),
+            seed_ranges=os.environ.get(
+                "S3MP_SEED_RANGES", "1" if cls.seed_ranges else "0"
             )
             in ("1", "true", "yes"),
             proxy_port=_int("S3MP_PROXY_PORT", cls.proxy_port),

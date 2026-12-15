@@ -24,7 +24,8 @@ Every media response carries an `X-S3-Media-Cache` debug header:
 | `miss` | fetched from origin, stored in the bucket |
 | `hit` | served from the bucket, origin not contacted |
 | `revalidated` | copy was stale; origin returned 304; stored copy served |
-| `bypass` | not eligible (non-GET, `Range` request, non-media, `no-store`) |
+| `hit-range` | a `Range` request served as a `206` slice of the cached body |
+| `bypass` | not eligible (non-GET, non-media, `no-store`, uncached Range) |
 
 Policy details (see `s3_media_proxy/policy.py`):
 - Only `GET`, `200`, and content types matching `S3MP_CONTENT_TYPES` (default `image/,video/,audio/,font/`) are cached.
@@ -106,8 +107,12 @@ A `docker-compose.yml` is included if you want a standing local MinIO on
 
 ## Limitations / deferred
 
-- **Range requests bypass the cache** (video seeking): the store keeps whole
-  bodies only; `Range: bytes=...` requests go to the origin untouched.
+- `Range` requests (video streaming/seeking) are served as `206` slices from
+  the cached full body. An uncached video URL that gets a range request
+  triggers one background full fetch to seed the cache
+  (`S3MP_SEED_RANGES=0` disables). Tradeoff: the first watch of each video
+  costs roughly double bandwidth, and only media up to `S3MP_MAX_CACHE_BYTES`
+  gets cached.
 - Signed/authenticated media URLs (query-signature CDNs) cache per-URL, so
   signature rotation defeats reuse for those.
 - MSE video chunks often arrive via XHR/fetch with short or absent freshness

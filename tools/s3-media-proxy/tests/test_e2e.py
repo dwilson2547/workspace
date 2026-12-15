@@ -236,12 +236,52 @@ class TestSecondLevelCache:
         assert headers.get("x-s3-media-cache") == "bypass"
         assert store.get_meta(f"{base}/nostore.png") is None
 
-    def test_range_bypasses(self, proxy, origin):
-        _, base = origin
-        status, headers, _ = curl(proxy, f"{base}/video.mp4",
-                                 "-H", "Range: bytes=0-99")
-        assert status == 200
+    def test_range_lifecycle_bypass_seed_then_206_from_cache(self,
+                                                             proxy, origin,
+                                                             store):
+        """Range requests are the video-player path: first one bypasses to
+        the origin and triggers a background seed of the full body; the
+        next range is served as a 206 slice straight from the bucket."""
+        d, base = origin
+        full = (d / "video.mp4").read_bytes()
+
+        # 1. uncached: range goes to the origin (206 from origin, bypass)
+        status, headers, body = curl(proxy, f"{base}/video.mp4",
+                                    "-H", "Range: bytes=0-99")
+        assert status == 206
         assert headers.get("x-s3-media-cache") == "bypass"
+        assert body == full[:100]
+
+        # 2. background seed lands in the bucket shortly after
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            if store.get_meta(f"{base}/video.mp4") is not None:
+                break
+            time.sleep(0.5)
+        meta = store.get_meta(f"{base}/video.mp4")
+        assert meta is not None, "seed never stored the full body"
+        assert store.get_body(f"{base}/video.mp4") == full
+
+        # 3. repeat range: 206 slice served from the bucket
+        status, headers, body = curl(proxy, f"{base}/video.mp4",
+                                    "-H", "Range: bytes=0-99")
+        assert status == 206
+        assert headers.get("x-s3-media-cache") == "hit-range"
+        assert headers.get("content-range") == f"bytes 0-99/{len(full)}"
+        assert body == full[:100]
+
+        # 4. seek (open-ended from offset)
+        status, headers, body = curl(proxy, f"{base}/video.mp4",
+                                    "-H", "Range: bytes=1000-")
+        assert status == 206
+        assert headers.get("x-s3-media-cache") == "hit-range"
+        assert body == full[1000:]
+
+        # 5. tail (suffix form)
+        status, headers, body = curl(proxy, f"{base}/video.mp4",
+                                    "-H", "Range: bytes=-64")
+        assert status == 206
+        assert body == full[-64:]
 
     def test_revalidation_304_preserves_content(self, proxy, origin):
         _, base = origin

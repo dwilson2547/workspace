@@ -80,9 +80,45 @@ def is_media_content_type(content_type: str | None, media_prefixes: list[str]) -
     return any(ct.startswith(prefix) for prefix in media_prefixes)
 
 
-def is_cacheable_request(method: str, has_range: bool, scheme: str) -> bool:
-    """GET-only, no Range, http/https only."""
-    return method == "GET" and not has_range and scheme in ("http", "https")
+def is_cacheable_request(method: str, scheme: str) -> bool:
+    """GET-only, http/https only. Range requests are allowed and served as
+    slices from the cached full body (see parse_range)."""
+    return method == "GET" and scheme in ("http", "https")
+
+
+def parse_range(value: str | None, total: int) -> Optional[tuple[int, int]]:
+    """Parse a single-range ``bytes=...`` header against a body of ``total``
+    bytes. Returns an inclusive (start, end), or None when the header is
+    absent, malformed, multi-range, or unsatisfiable.
+
+    Producers: browsers send ``bytes=0-`` for initial streaming probes,
+    ``bytes=N-`` for seeks, and ``bytes=-N`` for the last N bytes. Multi-part
+    ranges (comma-separated) are rare and deliberately not served.
+    """
+    if not value:
+        return None
+    v = value.strip()
+    if "," in v:
+        return None
+    if not v.lower().startswith("bytes="):
+        return None
+    first, sep, last = v[6:].strip().partition("-")
+    if not sep:
+        return None
+    try:
+        if first == "":  # suffix form: last N bytes
+            n = int(last)
+            if n <= 0:
+                return None
+            start, end = max(0, total - n), total - 1
+        else:
+            start = int(first)
+            end = int(last) if last else total - 1
+    except ValueError:
+        return None
+    if total == 0 or start >= total or start > end:
+        return None
+    return start, min(end, total - 1)
 
 
 def is_cacheable_response(status_code: int, content_type: str | None,
