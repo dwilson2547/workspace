@@ -59,11 +59,26 @@ media item rendered inline (images, video players), newest first, with source
 URL, type, size and age; filter by URL substring in the search box. Runs off
 the bucket directly, no proxy needed.
 
-### One-command browser launch
+### One-command browser launch (WSL Chrome)
 
 ```bash
 ./browse.sh [start-url]
 ```
+
+Note: WSL's GPU passthrough does not expose NVIDIA video decode, so
+Chrome inside WSL software-decodes video on the CPU — multiple
+autoplaying videos can stall. The GPU flags are opt-in
+(`S3MP_CHROME_GPU=1`) and only safe if `vainfo` shows a decode profile,
+which on NVIDIA+WSL it currently cannot.
+
+### Windows Chrome + WSL proxy (recommended: hardware video decode)
+
+`windows-browse.bat` (also copied to the Windows desktop) starts the
+proxy in WSL, imports the mitmproxy CA into the Windows user cert store,
+and launches Windows Chrome through `127.0.0.1:8090` with a dedicated
+profile. Full DXVA hardware decode + the whole S3 media cache. Verify
+media serving with the `x-s3-media-cache` response header in devtools;
+the gallery is reachable from Windows at `http://127.0.0.1:8091`.
 
 Starts the proxy, trusts the mitmproxy CA in Chrome's NSS store (installs
 `libnss3-tools` with sudo the first time), and launches Chrome routed through
