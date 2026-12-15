@@ -118,6 +118,40 @@ class S3Store:
         except (ClientError, BotoCoreError) as exc:
             raise StoreUnavailable(str(exc)) from exc
 
+    # -- by-hash variants (gallery serves objects it discovered via listing,
+    #    without a URL to hash) ----------------------------------------------
+
+    def get_body_by_hash(self, h: str) -> bytes:
+        try:
+            obj = self.client.get_object(
+                Bucket=self.config.bucket,
+                Key=f"{self.config.prefix}/body/{h}",
+            )
+            return obj["Body"].read()
+        except (ClientError, BotoCoreError) as exc:
+            raise StoreUnavailable(str(exc)) from exc
+
+    def get_body_range_by_hash(self, h: str, start: int, end: int) -> bytes:
+        try:
+            obj = self.client.get_object(
+                Bucket=self.config.bucket,
+                Key=f"{self.config.prefix}/body/{h}",
+                Range=f"bytes={start}-{end}",
+            )
+            return obj["Body"].read()
+        except (ClientError, BotoCoreError) as exc:
+            raise StoreUnavailable(str(exc)) from exc
+
+    def head_body_by_hash(self, h: str) -> int:
+        try:
+            head = self.client.head_object(
+                Bucket=self.config.bucket,
+                Key=f"{self.config.prefix}/body/{h}",
+            )
+            return int(head.get("ContentLength", 0))
+        except (ClientError, BotoCoreError) as exc:
+            raise StoreUnavailable(str(exc)) from exc
+
     def put(self, url: str, meta: dict[str, Any], body: bytes) -> None:
         """Store body and metadata. Metadata last: a meta object only exists
         once its body is durable."""

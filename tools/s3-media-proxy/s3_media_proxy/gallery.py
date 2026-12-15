@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .config import Config
+from .policy import parse_range
 from .store import S3Store
 
 PAGE = """<!doctype html>
@@ -40,9 +41,26 @@ PAGE = """<!doctype html>
         background: #000; }
  img { max-width: 100%; max-height: 200px; object-fit: contain; }
  video { max-width: 100%; max-height: 200px; }
+ .vposter { cursor: pointer; width: 100%; height: 200px; display: flex;
+        align-items: center; justify-content: center; background: #0d1b2a; }
+ .vposter:hover { background: #16324f; }
+ .playbtn { font-size: 40px; color: #4a7dff; }
  .meta { padding: 8px 10px; font-size: 12px; color: #999; overflow-wrap: anywhere; }
  .meta a { color: #7fa8ff; text-decoration: none; }
  .meta a:hover { text-decoration: underline; }
+ .stats a { color: #7fa8ff; }
+</style>
+<script>
+function loadvid(el, hash) {
+  var v = document.createElement('video');
+  v.controls = true;
+  v.autoplay = true;
+  v.style.maxWidth = '100%';
+  v.style.maxHeight = '200px';
+  v.src = '/img/' + hash;
+  el.replaceWith(v);
+}
+</script>
  .footer { text-align: center; padding: 24px; color: #666; }
  .footer a { color: #7fa8ff; }
 </style></head><body>
@@ -59,9 +77,25 @@ __GRID__
 
 
 class Gallery:
+    """Reads bucket metadata into an in-memory index (cached with a TTL)
+    and serves a gallery page. Video cards are click-to-load: rendering
+    hundreds of <video preload=metadata> elements makes Chrome fetch every
+    video at once, which is what made the page hang on refresh."""
+
+    INDEX_TTL = 30.0  # seconds
+
     def __init__(self) -> None:
         self.config = Config.from_env()
         self.store = S3Store(self.config)
+        self._index: list[dict] | None = None
+        self._index_ts: float = 0.0
+
+    def items(self, refresh: bool = False) -> list[dict]:
+        if refresh or self._index is None or \
+                time.time() - self._index_ts > self.INDEX_TTL:
+            self._index = self.load_items()
+            self._index_ts = time.time()
+        return self._index
 
     def load_items(self, limit: int = 2000) -> list[dict]:
         """Load metadata for up to `limit` entries, newest first."""
@@ -87,12 +121,14 @@ class Gallery:
             )
             m = json.loads(obj["Body"].read().decode())
             h = key.rsplit("/", 1)[-1]
-            body_key = f"{self.config.prefix}/body/{h}"
-            head = self.store.client.head_object(
-                Bucket=self.config.bucket, Key=body_key
-            )
             m["hash"] = h
-            m["size"] = head.get("ContentLength", 0)
+            if m.get("size") is None:
+                # entry written before size was tracked
+                head = self.store.client.head_object(
+                    Bucket=self.config.bucket,
+                    Key=f"{self.config.prefix}/body/{h}",
+                )
+                m["size"] = head.get("ContentLength", 0)
             return m
 
         with ThreadPoolExecutor(max_workers=16) as pool:
@@ -117,9 +153,11 @@ class Gallery:
                 return f"{n / div:.1f} {unit}"
         return f"{n} B"
 
-    def render(self, q: str) -> str:
+    def render(self, q: str, refresh: bool = False) -> str:
         t0 = time.time()
-        items = self.load_items()
+        cached = self._index is not None and not refresh and \
+            time.time() - self._index_ts <= self.INDEX_TTL
+        items = self.items(refresh=refresh)
         total = len(items)
         total_size = sum(i["size"] for i in items)
         if q:
@@ -130,8 +168,13 @@ class Gallery:
             url = html.escape(m.get("url") or "")
             ct = m.get("content_type") or "?"
             if ct.startswith("video/"):
-                inner = (f'<video controls preload="metadata">'
-                         f'<source src="/img/{m["hash"]}"></video>')
+                # click-to-load: a poster div that swaps in the <video> on
+                # click, so the page fetches nothing until asked
+                inner = (
+                    f'<div class="vposter" title="click to load video" '
+                    f'onclick="loadvid(this,\'{m["hash"]}\')">'
+                    f'<span class="playbtn">&#9654;</span></div>'
+                )
             else:
                 inner = f'<img loading="lazy" src="/img/{m["hash"]}">'
             cards.append(
@@ -143,7 +186,9 @@ class Gallery:
             )
         stats = (f"{total} items &middot; {self.size_str(total_size)}"
                  f" &middot; {len(items)} matching &middot; "
-                 f"loaded in {time.time() - t0:.1f}s")
+                 f"{'cached' if cached else 'loaded in ' + f'{time.time() - t0:.1f}s'}"
+                 f" &middot; <a href=\"/?{'q=' + html.escape(q) + '&' if q else ''}"
+                 f"refresh=1\">refresh index</a>")
         footer = ""
         if len(items) > 400:
             footer = f"showing newest 400 of {len(items)} matches"
@@ -159,8 +204,10 @@ def make_handler(gallery: Gallery) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             if parsed.path == "/":
-                q = parse_qs(parsed.query).get("q", [""])[0]
-                body = gallery.render(q).encode()
+                params = parse_qs(parsed.query)
+                q = params.get("q", [""])[0]
+                refresh = params.get("refresh", ["0"])[0] in ("1", "true")
+                body = gallery.render(q, refresh=refresh).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -179,18 +226,36 @@ def make_handler(gallery: Gallery) -> type[BaseHTTPRequestHandler]:
                             Bucket=gallery.config.bucket, Key=meta_key
                         )["Body"].read()
                     )
-                    obj = gallery.store.client.get_object(
-                        Bucket=gallery.config.bucket, Key=body_key
-                    )
-                    data = obj["Body"].read()
                 except Exception:
                     self.send_error(404)
                     return
-                self.send_response(200)
-                self.send_header(
-                    "Content-Type", meta.get("content_type") or
+
+                content_type = meta.get("content_type") or \
                     "application/octet-stream"
-                )
+                total = meta.get("size")
+                if total is None:
+                    total = gallery.store.head_body_by_hash(key)
+
+                # honor single-range requests (video probing/seeking) with
+                # cheap S3 range reads instead of whole-file downloads
+                rng = parse_range(self.headers.get("Range"), total)
+                try:
+                    if rng is not None:
+                        start, end = rng
+                        data = gallery.store.get_body_range_by_hash(
+                            key, start, end)
+                        self.send_response(206)
+                        self.send_header(
+                            "Content-Range", f"bytes {start}-{end}/{total}")
+                        self.send_header("Accept-Ranges", "bytes")
+                    else:
+                        data = gallery.store.get_body_by_hash(key)
+                        self.send_response(200)
+                        self.send_header("Accept-Ranges", "bytes")
+                except Exception:
+                    self.send_error(404)
+                    return
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
