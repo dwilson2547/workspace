@@ -95,6 +95,29 @@ class S3Store:
         except (ClientError, BotoCoreError) as exc:
             raise StoreUnavailable(str(exc)) from exc
 
+    def head_body(self, url: str) -> int:
+        """ContentLength of the stored body, for range math."""
+        try:
+            head = self.client.head_object(
+                Bucket=self.config.bucket, Key=self.body_key(url)
+            )
+            return int(head.get("ContentLength", 0))
+        except (ClientError, BotoCoreError) as exc:
+            raise StoreUnavailable(str(exc)) from exc
+
+    def get_body_range(self, url: str, start: int, end: int) -> bytes:
+        """Fetch just one inclusive byte range of the stored body — serving
+        a seek into a 100 MB video must not pull the whole object."""
+        try:
+            obj = self.client.get_object(
+                Bucket=self.config.bucket,
+                Key=self.body_key(url),
+                Range=f"bytes={start}-{end}",
+            )
+            return obj["Body"].read()
+        except (ClientError, BotoCoreError) as exc:
+            raise StoreUnavailable(str(exc)) from exc
+
     def put(self, url: str, meta: dict[str, Any], body: bytes) -> None:
         """Store body and metadata. Metadata last: a meta object only exists
         once its body is durable."""

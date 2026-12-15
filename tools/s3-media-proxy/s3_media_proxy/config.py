@@ -44,6 +44,8 @@ class Config:
     # fetch the full body of an uncached media URL when a Range request
     # arrives (video players), so later ranges are served from S3
     seed_ranges: bool = True
+    # max concurrent background seed fetches (each is a full-file download)
+    seed_concurrency: int = 3
     # proxy listen port (used by run.sh / mitmdump)
     proxy_port: int = 8080
 
@@ -76,5 +78,7 @@ class Config:
                 "S3MP_SEED_RANGES", "1" if cls.seed_ranges else "0"
             )
             in ("1", "true", "yes"),
+            seed_concurrency=_int(
+                "S3MP_SEED_CONCURRENCY", cls.seed_concurrency),
             proxy_port=_int("S3MP_PROXY_PORT", cls.proxy_port),
         )

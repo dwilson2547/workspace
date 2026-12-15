@@ -87,6 +87,8 @@ curl -x http://127.0.0.1:8080 -D - -o /dev/null https://www.wikipedia.org/portal
 | `S3MP_PROXY_PORT` | `8080` | proxy listen port |
 | `S3MP_CONTENT_TYPES` | `image/,video/,audio/,font/` | cacheable content-type prefixes |
 | `S3MP_MAX_CACHE_BYTES` | `104857600` | responses larger than this are not stored |
+| `S3MP_SEED_RANGES` | `1` | seed uncached range-requested media with a background full fetch |
+| `S3MP_SEED_CONCURRENCY` | `3` | max concurrent background seed fetches |
 | `S3MP_PREFIX` | `s3mp` | object key prefix (`<prefix>/meta|body/<sha256(url)>`) |
 
 ## Tests
@@ -108,11 +110,14 @@ A `docker-compose.yml` is included if you want a standing local MinIO on
 ## Limitations / deferred
 
 - `Range` requests (video streaming/seeking) are served as `206` slices from
-  the cached full body. An uncached video URL that gets a range request
-  triggers one background full fetch to seed the cache
-  (`S3MP_SEED_RANGES=0` disables). Tradeoff: the first watch of each video
-  costs roughly double bandwidth, and only media up to `S3MP_MAX_CACHE_BYTES`
-  gets cached.
+  the cached full body, read from S3 as byte ranges (a seek into a 100 MB
+  video pulls only the requested slice from the bucket).
+- Uncached video range requests stream through to the browser as bytes arrive
+  (mitmproxy streaming mode) while one background full fetch seeds the cache;
+  at most `S3MP_SEED_CONCURRENCY` (default 3) seeds run at once so fast
+  scrolling doesn't saturate the connection. `S3MP_SEED_RANGES=0` disables
+  seeding. Tradeoff: the first watch of each video costs roughly double
+  bandwidth, and only media up to `S3MP_MAX_CACHE_BYTES` gets cached.
 - Signed/authenticated media URLs (query-signature CDNs) cache per-URL, so
   signature rotation defeats reuse for those.
 - MSE video chunks often arrive via XHR/fetch with short or absent freshness
