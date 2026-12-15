@@ -88,6 +88,8 @@ def origin(tmp_path_factory):
     (d / "nostore.png.cc").write_text("no-store")
     (d / "video.mp4").write_bytes(b"MP4DATA" + b"v" * 2048)
     (d / "flaky.mp4").write_bytes(b"FLAKYVIDEO" + b"f" * 4096)
+    (d / "tok.mp4").write_bytes(b"TOKVIDEO" + b"t" * 2048)
+    (d / "tok.mp4.cc").write_text("max-age=3600")
     (d / "octet.mp4").write_bytes(b"OCTET-VIDEO" + b"o" * 2048)
     (d / "octet.mp4.cc").write_text("max-age=3600")
     (d / "page.html").write_bytes(b"<html>not media</html>")
@@ -338,6 +340,35 @@ class TestSecondLevelCache:
                                     "-H", "Range: bytes=0-99")
         assert headers.get("x-s3-media-cache") == "hit-range"
         assert body == full[:100]
+
+    def test_rotating_signed_tokens_share_one_cache_entry(self, proxy,
+                                                           origin, store):
+        """Regression for signed-CDN token churn (bunkr): each page load
+        mints a new ?token=, but the file is one resource. The cache key
+        must normalize away the auth layer, or every reload re-seeds the
+        same file and duplicates it in the bucket forever."""
+        _, base = origin
+
+        # first page load: token aaa
+        status, headers, body = curl(proxy, f"{base}/tok.mp4?token=aaa",
+                                    "-H", "Range: bytes=0-99")
+        assert status == 206
+        assert headers.get("x-s3-media-cache") == "bypass"
+        key = f"{base}/tok.mp4"
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            if store.get_meta(key) is not None:
+                break
+            time.sleep(0.5)
+        assert store.get_meta(key) is not None, "seed never stored"
+
+        # second page load: fresh token bbb — must hit the same entry
+        status, headers, body = curl(proxy, f"{base}/tok.mp4?token=bbb",
+                                    "-H", "Range: bytes=0-99")
+        assert status == 206
+        assert headers.get("x-s3-media-cache") == "hit-range"
+        # and no new entry was created under the tokened URLs
+        assert store.get_meta(f"{base}/tok.mp4?token=bbb") is None
 
     def test_head_rejecting_octet_stream_origin_still_caches(self, proxy,
                                                              origin, store):

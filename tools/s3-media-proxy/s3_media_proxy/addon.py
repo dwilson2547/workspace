@@ -30,6 +30,7 @@ from mitmproxy import ctx, http
 from s3_media_proxy.config import Config
 from s3_media_proxy.policy import (
     HOP_BY_HOP,
+    cache_key,
     freshness_lifetime,
     is_cacheable_request,
     is_cacheable_response,
@@ -155,11 +156,11 @@ class MediaCacheAddon:
             flow.metadata["s3mp_action"] = "bypass"
             return
         range_value = req.headers.get("range")
+        key = cache_key(req.pretty_url)
+        flow.metadata["s3mp_key"] = key
 
         try:
-            meta = await asyncio.to_thread(
-                self.store.get_meta, req.pretty_url
-            )
+            meta = await asyncio.to_thread(self.store.get_meta, key)
         except StoreUnavailable as exc:
             ctx.log.warn(f"s3-media-proxy: meta lookup failed: {exc}")
             return  # passthrough; upstream tee may also fail and warn
@@ -176,7 +177,7 @@ class MediaCacheAddon:
                 if total is None:  # entry written before size was tracked
                     try:
                         total = await asyncio.to_thread(
-                            self.store.head_body, req.pretty_url)
+                            self.store.head_body, key)
                     except StoreUnavailable as exc:
                         ctx.log.warn(f"s3-media-proxy: head failed: {exc}")
                         return
@@ -185,8 +186,7 @@ class MediaCacheAddon:
                     start, end = rng
                     try:
                         body = await asyncio.to_thread(
-                            self.store.get_body_range,
-                            req.pretty_url, start, end)
+                            self.store.get_body_range, key, start, end)
                     except StoreUnavailable as exc:
                         ctx.log.warn(
                             f"s3-media-proxy: range body fetch failed: {exc}")
@@ -197,7 +197,7 @@ class MediaCacheAddon:
                     return
                 # unsatisfiable/multi-range: fall through to origin
             elif meta is None and self.config.seed_ranges and \
-                    req.pretty_url not in self._seed_skip:
+                    key not in self._seed_skip:
                 # not cached yet: seed the full body in the background so
                 # subsequent range requests (and scrubbing) come from S3
                 asyncio.get_running_loop().create_task(
@@ -215,9 +215,7 @@ class MediaCacheAddon:
             meta.get("expires_at")
         ):
             try:
-                body = await asyncio.to_thread(
-                    self.store.get_body, req.pretty_url
-                )
+                body = await asyncio.to_thread(self.store.get_body, key)
             except StoreUnavailable as exc:
                 ctx.log.warn(f"s3-media-proxy: body fetch failed: {exc}")
                 return
@@ -246,9 +244,10 @@ class MediaCacheAddon:
         remembered in _seed_skip for the rest of the session — otherwise
         every range request of a long video would re-trigger a doomed
         full-file download and eat the connection."""
-        if url in self._seeding or url in self._seed_skip:
+        key = cache_key(url)
+        if key in self._seeding or key in self._seed_skip:
             return
-        self._seeding.add(url)
+        self._seeding.add(key)
         stored = False
         try:
             async with self._seed_sem:
@@ -256,9 +255,9 @@ class MediaCacheAddon:
         except Exception as exc:  # never break the event loop
             ctx.log.warn(f"s3-media-proxy: seed failed for {url}: {exc}")
         finally:
-            self._seeding.discard(url)
+            self._seeding.discard(key)
         if not stored:
-            self._seed_skip.add(url)
+            self._seed_skip.add(key)
             self.stats["seed-skipped"] += 1
 
     def _seed_preflight(self, url: str) -> Optional[bool]:
@@ -298,7 +297,8 @@ class MediaCacheAddon:
         attempt is interrupted (CDN resets and stalls are routine for big
         files on throttled hosts). Buffers to disk (spills past 64 MB), so
         a near-cap video never sits whole in RAM."""
-        if self.store.get_meta(url) is not None:
+        key = cache_key(url)
+        if self.store.get_meta(key) is not None:
             return True  # raced with a normal full GET; already cached
         if self._seed_preflight(url) is False:
             ctx.log.info(
@@ -430,7 +430,8 @@ class MediaCacheAddon:
             "headers": {k: v for k, v in (resp_headers or {}).items()
                         if k.lower() not in HOP_BY_HOP},
         }
-        self.store.put_stream(url, meta, buf, received)
+        meta["url"] = url  # keep the real (tokened) URL for the gallery
+        self.store.put_stream(key, meta, buf, received)
         buf.close()
         self.stats["seeded"] += 1
         self.stats["stored_bytes"] += received
@@ -463,10 +464,10 @@ class MediaCacheAddon:
             meta = flow.metadata.get("s3mp_meta")
             if not meta:
                 return
+            key = flow.metadata.get("s3mp_key") or \
+                cache_key(flow.request.pretty_url)
             try:
-                body = await asyncio.to_thread(
-                    self.store.get_body, flow.request.pretty_url
-                )
+                body = await asyncio.to_thread(self.store.get_body, key)
             except StoreUnavailable as exc:
                 ctx.log.warn(f"s3-media-proxy: revalidate body fetch failed: {exc}")
                 return
@@ -490,9 +491,7 @@ class MediaCacheAddon:
                 )
             meta["stored_at"] = time.time()
             try:
-                await asyncio.to_thread(
-                    self.store.touch_meta, flow.request.pretty_url, meta
-                )
+                await asyncio.to_thread(self.store.touch_meta, key, meta)
             except StoreUnavailable as exc:
                 ctx.log.warn(f"s3-media-proxy: meta refresh failed: {exc}")
             self._serve_from_cache(flow, meta, body, "revalidated")
@@ -515,6 +514,8 @@ class MediaCacheAddon:
             return
 
         body = response.content or b""
+        key = flow.metadata.get("s3mp_key") or \
+            cache_key(flow.request.pretty_url)
         meta = self._storeable_meta(
             flow, response, len(body),
             freshness_lifetime(
@@ -524,8 +525,7 @@ class MediaCacheAddon:
             ),
         )
         try:
-            await asyncio.to_thread(self.store.put, flow.request.pretty_url,
-                                    meta, body)
+            await asyncio.to_thread(self.store.put, key, meta, body)
         except StoreUnavailable as exc:
             ctx.log.warn(f"s3-media-proxy: store failed: {exc}")
             response.headers[DEBUG_HEADER] = "store-failed"

@@ -114,6 +114,32 @@ def looks_like_media(url: str, content_type: str | None,
     return False
 
 
+# query params that mark a URL as *signed* (rotating auth layer, not
+# resource identity). When present, the cache key is the
+# scheme+host+path — signed CDNs rotate tokens per page load, and a
+# URL-keyed cache would re-download and duplicate the same file forever.
+SIGNED_URL_PARAMS = {
+    "token", "sig", "signature", "sign", "expires", "expiry", "ex",
+    "hmac", "auth", "policy", "se",
+    "x-amz-signature", "x-amz-expires", "x-amz-date",
+    "x-amz-credential", "x-amz-algorithm",
+}
+
+
+def cache_key(url: str) -> str:
+    """Stable cache key for a URL. Plain URLs key on themselves; signed
+    URLs (auth params in the query) key on scheme+host+path."""
+    if "?" not in url:
+        return url
+    from urllib.parse import parse_qsl, urlparse
+
+    p = urlparse(url)
+    params = parse_qsl(p.query, keep_blank_values=True)
+    if any(k.lower() in SIGNED_URL_PARAMS for k, _ in params):
+        return f"{p.scheme}://{p.netloc}{p.path}"
+    return url
+
+
 def is_cacheable_request(method: str, scheme: str) -> bool:
     """GET-only, http/https only. Range requests are allowed and served as
     slices from the cached full body (see parse_range)."""

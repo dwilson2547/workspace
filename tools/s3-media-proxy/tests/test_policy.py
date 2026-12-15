@@ -5,6 +5,7 @@ freshness, unknown freshness means never-fresh, Range bypasses."""
 import time
 
 from s3_media_proxy.policy import (
+    cache_key,
     freshness_lifetime,
     is_cacheable_request,
     is_cacheable_response,
@@ -69,6 +70,29 @@ class TestIsFresh:
     def test_expiry_exactly_now_is_stale(self):
         now = time.time()
         assert is_fresh(now, now=now) is False
+
+
+class TestCacheKey:
+    def test_plain_url_unchanged(self):
+        url = "https://media.redgifs.com/Fish-mobile.m4s"
+        assert cache_key(url) == url
+
+    def test_identity_params_unchanged(self):
+        # reddit preview sizes live in the query and ARE the identity
+        url = "https://preview.redd.it/pic.jpeg?width=1080&crop=smart"
+        assert cache_key(url) == url
+
+    def test_token_param_normalized(self):
+        url = ("https://c2ch-b.cdn.cr/storage/media/x.mp4"
+               "?token=9b16e2b3f3de&ex=1797383282")
+        assert cache_key(url) == "https://c2ch-b.cdn.cr/storage/media/x.mp4"
+
+    def test_signature_params_normalized(self):
+        url = "https://cdn.example/file.mp4?X-Amz-Signature=abc&x-amz-expires=60"
+        assert cache_key(url) == "https://cdn.example/file.mp4"
+
+    def test_no_query_unchanged(self):
+        assert cache_key("https://x.y/file.mp4") == "https://x.y/file.mp4"
 
 
 class TestCacheableRequest:
