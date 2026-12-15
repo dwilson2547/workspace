@@ -53,6 +53,11 @@ Then in your browser:
 
 `./kill.sh` stops it.
 
+`./gallery.sh` opens a local gallery at `http://127.0.0.1:8091` — every cached
+media item rendered inline (images, video players), newest first, with source
+URL, type, size and age; filter by URL substring in the search box. Runs off
+the bucket directly, no proxy needed.
+
 ### One-command browser launch
 
 ```bash
