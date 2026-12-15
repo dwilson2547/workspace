@@ -6,3 +6,6 @@ __pycache__/
 proxy.pid
 proxy.log
 minio-data/
+*.swp
+*.save
+..env.swp
