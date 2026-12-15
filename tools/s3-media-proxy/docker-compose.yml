@@ -1,0 +1,18 @@
+# Dev-only throwaway MinIO for testing the proxy WITHOUT touching the real
+# node. For real use, put your MinIO/S3 endpoint in .env instead.
+# NOTE: minio/minio was removed from Docker Hub (and quay.io is 401), so this
+# uses the maintained chainguard drop-in.
+services:
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: s3mp-dev-minio
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    environment:
+      MINIO_ROOT_USER: devaccess
+      MINIO_ROOT_PASSWORD: devsecret123
+    command: server /data --console-address ":9001"
+    volumes:
+      - ./minio-data:/data
+    restart: unless-stopped

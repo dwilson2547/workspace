@@ -1,0 +1,119 @@
+"""Caching policy: what is cacheable, and for how long a stored copy is fresh.
+
+Traced inputs and their producers:
+- Cache-Control response header: produced by the origin. Directives we honor:
+  ``no-store`` (never store), ``no-cache`` (store, but always revalidate),
+  ``max-age``/``s-maxage`` (freshness lifetime in seconds). ``private`` is
+  deliberately ignored — this proxy serves exactly one local user, which is
+  the party the origin marked private for.
+- Expires/Date headers: origin; fallback freshness when max-age absent.
+- ETag / Last-Modified: origin; used as revalidation validators.
+- Content-Type: origin; must match a configured media prefix.
+- Range request header: browser; presence means the browser wants a byte
+  range, which the cached full-body store cannot answer -> bypass.
+"""
+
+from __future__ import annotations
+
+import time
+from email.utils import parsedate_to_datetime
+from typing import Optional
+
+# headers that must never be replayed from a stored copy: hop-by-hop framing,
+# and content-encoding/length refer to the origin's framing of the body while
+# we store the decoded body (mitmproxy decodes before we see it).
+HOP_BY_HOP = {
+    "content-encoding",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "upgrade",
+}
+
+
+def parse_cache_control(value: str) -> dict[str, str | None]:
+    """Parse a Cache-Control header into a directive dict."""
+    directives: dict[str, str | None] = {}
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" in part:
+            name, _, val = part.partition("=")
+            directives[name.strip().lower()] = val.strip()
+        else:
+            directives[part.lower()] = None
+    return directives
+
+
+def freshness_lifetime(cache_control: str | None, expires: str | None,
+                       date: str | None) -> Optional[float]:
+    """Seconds the response is fresh for, or None when unknown (revalidate)."""
+    if cache_control:
+        directives = parse_cache_control(cache_control)
+        for name in ("s-maxage", "max-age"):
+            if name in directives and directives[name] is not None:
+                try:
+                    return max(0.0, float(directives[name]))
+                except ValueError:
+                    pass
+    if expires and date:
+        try:
+            exp = parsedate_to_datetime(expires)
+            dt = parsedate_to_datetime(date)
+            if exp is not None and dt is not None:
+                return max(0.0, exp.timestamp() - dt.timestamp())
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def is_media_content_type(content_type: str | None, media_prefixes: list[str]) -> bool:
+    if not content_type:
+        return False
+    ct = content_type.split(";")[0].strip().lower()
+    return any(ct.startswith(prefix) for prefix in media_prefixes)
+
+
+def is_cacheable_request(method: str, has_range: bool, scheme: str) -> bool:
+    """GET-only, no Range, http/https only."""
+    return method == "GET" and not has_range and scheme in ("http", "https")
+
+
+def is_cacheable_response(status_code: int, content_type: str | None,
+                          cache_control: str | None,
+                          media_prefixes: list[str],
+                          body_len: int, max_cache_bytes: int) -> bool:
+    """Only 200 media responses that aren't marked no-store get persisted."""
+    if status_code != 200:
+        return False
+    if not is_media_content_type(content_type, media_prefixes):
+        return False
+    if cache_control and "no-store" in parse_cache_control(cache_control):
+        return False
+    if body_len > max_cache_bytes:
+        return False
+    return True
+
+
+def is_fresh(expires_at: Optional[float], now: Optional[float] = None) -> bool:
+    """A stored copy is fresh only with an explicit unexpired freshness window.
+
+    No expires_at (origin gave no max-age/Expires) means 'revalidate every
+    time' — never serve straight from the bucket.
+    """
+    if expires_at is None:
+        return False
+    return (now if now is not None else time.time()) < expires_at
+
+
+def must_always_revalidate(cache_control: str | None) -> bool:
+    """``no-cache`` means the origin requires revalidation on every use."""
+    if not cache_control:
+        return False
+    return "no-cache" in parse_cache_control(cache_control)
