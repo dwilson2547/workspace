@@ -48,21 +48,24 @@ done
 echo "ok"
 
 # --- launch chrome through the proxy, dedicated profile -------------------
-# GPU decode flags: WSLg exposes the GPU but Chrome needs prodding to use
-# it for video; without these, every video is software-decoded on the CPU
-# (multiple autoplaying reddit videos = stalls). Verify at chrome://gpu —
-# "Video Decode" should say "Hardware accelerated".
-CHROME_GPU_FLAGS=(
-    --ignore-gpu-blocklist
-    --enable-features=VaapiVideoDecodeLinuxGL
-)
+# GPU decode flags are OPT-IN (S3MP_CHROME_GPU=1): enabling them without
+# nvidia-vaapi-driver installed wedges Chrome's video path in WSLg (videos
+# never load, video-heavy pages hang on refresh). Only turn on after
+# `sudo apt install nvidia-vaapi-driver vainfo` and `vainfo` shows a
+# working decode profile.
+GPU_FLAGS=()
+if [ "${S3MP_CHROME_GPU:-0}" = "1" ]; then
+    GPU_FLAGS=(--ignore-gpu-blocklist
+               --enable-features=VaapiVideoDecodeLinuxGL)
+fi
 echo "launching Chrome — routed via 127.0.0.1:$PORT, dedicated profile"
-google-chrome \
-    --user-data-dir="$PROFILE" \
-    --proxy-server="http://127.0.0.1:$PORT" \
-    --no-first-run --no-default-browser-check \
-    "${CHROME_GPU_FLAGS[@]}" \
-    "${1:-about:blank}" &
+CMD=(google-chrome
+     --user-data-dir="$PROFILE"
+     --proxy-server="http://127.0.0.1:$PORT"
+     --no-first-run --no-default-browser-check)
+CMD+=("${GPU_FLAGS[@]}")
+CMD+=("${1:-about:blank}")
+"${CMD[@]}" &
 CHROME_PID=$!
 
 # --- stop the proxy when chrome exits -------------------------------------
