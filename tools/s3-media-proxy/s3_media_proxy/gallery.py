@@ -116,19 +116,25 @@ class Gallery:
             token = resp.get("NextContinuationToken")
 
         def fetch(key: str) -> dict | None:
-            obj = self.store.client.get_object(
-                Bucket=self.config.bucket, Key=key
-            )
-            m = json.loads(obj["Body"].read().decode())
+            try:
+                obj = self.store.client.get_object(
+                    Bucket=self.config.bucket, Key=key
+                )
+                m = json.loads(obj["Body"].read().decode())
+            except Exception:
+                return None  # corrupt/unreadable meta: skip, don't kill the scan
             h = key.rsplit("/", 1)[-1]
             m["hash"] = h
             if m.get("size") is None:
                 # entry written before size was tracked
-                head = self.store.client.head_object(
-                    Bucket=self.config.bucket,
-                    Key=f"{self.config.prefix}/body/{h}",
-                )
-                m["size"] = head.get("ContentLength", 0)
+                try:
+                    head = self.store.client.head_object(
+                        Bucket=self.config.bucket,
+                        Key=f"{self.config.prefix}/body/{h}",
+                    )
+                    m["size"] = head.get("ContentLength", 0)
+                except Exception:
+                    m["size"] = 0
             return m
 
         with ThreadPoolExecutor(max_workers=16) as pool:
@@ -202,6 +208,17 @@ def make_handler(gallery: Gallery) -> type[BaseHTTPRequestHandler]:
         protocol_version = "HTTP/1.1"
 
         def do_GET(self) -> None:  # noqa: N802
+            try:
+                self._do_get()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # client navigated away mid-transfer: normal
+            except Exception as exc:
+                try:
+                    self.send_error(500, str(exc))
+                except Exception:
+                    pass
+
+        def _do_get(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path == "/":
                 params = parse_qs(parsed.query)
@@ -234,7 +251,11 @@ def make_handler(gallery: Gallery) -> type[BaseHTTPRequestHandler]:
                     "application/octet-stream"
                 total = meta.get("size")
                 if total is None:
-                    total = gallery.store.head_body_by_hash(key)
+                    try:
+                        total = gallery.store.head_body_by_hash(key)
+                    except Exception:
+                        self.send_error(404)
+                        return
 
                 # honor single-range requests (video probing/seeking) with
                 # cheap S3 range reads instead of whole-file downloads
@@ -248,17 +269,33 @@ def make_handler(gallery: Gallery) -> type[BaseHTTPRequestHandler]:
                         self.send_header(
                             "Content-Range", f"bytes {start}-{end}/{total}")
                         self.send_header("Accept-Ranges", "bytes")
-                    else:
-                        data = gallery.store.get_body_by_hash(key)
-                        self.send_response(200)
-                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Type", content_type)
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                    # full body: stream from S3 in chunks so a big video
+                    # never sits whole in server RAM
+                    obj = gallery.store.client.get_object(
+                        Bucket=gallery.config.bucket,
+                        Key=f"{gallery.config.prefix}/body/{key}",
+                    )
+                    self.send_response(200)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(total))
+                    self.end_headers()
+                    body = obj["Body"]
+                    while True:
+                        chunk = body.read(65536)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    raise
                 except Exception:
                     self.send_error(404)
                     return
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
             else:
                 self.send_error(404)
 
@@ -271,6 +308,10 @@ def make_handler(gallery: Gallery) -> type[BaseHTTPRequestHandler]:
 def main() -> None:
     port = int(os.environ.get("S3MP_GALLERY_PORT", "8091"))
     gallery = Gallery()
+    # deeper accept backlog + daemon threads: the page fans out dozens of
+    # parallel /img/ requests, and the default backlog of 5 drops some
+    ThreadingHTTPServer.request_queue_size = 128
+    ThreadingHTTPServer.daemon_threads = True
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(gallery))
     url = f"http://127.0.0.1:{port}"
     print(f"gallery: {url}  (bucket {gallery.config.bucket!r} "
