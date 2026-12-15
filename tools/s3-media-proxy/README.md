@@ -53,6 +53,18 @@ Then in your browser:
 
 `./kill.sh` stops it.
 
+### One-command browser launch
+
+```bash
+./browse.sh [start-url]
+```
+
+Starts the proxy, trusts the mitmproxy CA in Chrome's NSS store (installs
+`libnss3-tools` with sudo the first time), and launches Chrome routed through
+the proxy with a dedicated profile (`~/.cache/s3-media-proxy-chrome-profile`).
+Closing Chrome stops the proxy. Revoke the CA later with
+`certutil -D -d sql:~/.pki/nssdb -n mitmproxy-ca`.
+
 ### Quick check without a browser
 
 ```bash
