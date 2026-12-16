@@ -181,6 +181,7 @@ def proxy(minio, mitm_ca):
         # never pick up a stray .env
         "S3MP_ENV_FILE": "/nonexistent",
         "S3MP_SEED_IDLE": "0.5",
+        "S3MP_NO_CACHE_HOSTS": "",  # the test origin is on this machine
         "S3MP_S3_TIMEOUT": "1",
     })
     import tempfile
@@ -386,7 +387,7 @@ class TestSecondLevelCache:
 
     def test_rotating_signed_tokens_share_one_cache_entry(self, proxy,
                                                            origin, store):
-        """Regression for signed-CDN token churn (bunkr): each page load
+        """Regression for signed-CDN token churn: each page load
         mints a new ?token=, but the file is one resource. The cache key
         must normalize away the auth layer, or every reload re-seeds the
         same file and duplicates it in the bucket forever."""

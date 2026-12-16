@@ -30,6 +30,11 @@ from typing import Any, Callable, Coroutine, Optional
 _PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PKG_ROOT not in sys.path:
     sys.path.insert(0, _PKG_ROOT)
+# mitmproxy runs this file again whenever it changes, but would go on using the
+# other modules as they were when it started
+if __name__.startswith("__mitmproxy_script__"):
+    for _name in [n for n in sys.modules if n.startswith("s3_media_proxy.")]:
+        del sys.modules[_name]
 
 from mitmproxy import ctx, http
 from mitmproxy.net import encoding
@@ -43,6 +48,7 @@ from s3_media_proxy.capture import (
 )
 from s3_media_proxy.config import Config
 from s3_media_proxy.policy import (
+    HostList,
     accept_allows,
     cache_key,
     cors_allows,
@@ -74,6 +80,7 @@ class MediaCacheAddon:
                  config: Optional[Config] = None):
         self.config = config or Config.from_env()
         self.store = store or S3Store(self.config)
+        self._no_cache = HostList(self.config.no_cache_hosts)
         self._ok = False  # S3 is answering; only the probe sets it
         self._probing = False
         self._partials: dict[str, Partial] = {}  # by cache key
@@ -215,7 +222,8 @@ class MediaCacheAddon:
 
     async def request(self, flow: http.HTTPFlow) -> None:
         req = flow.request
-        if not is_cacheable_request(req.method, req.scheme):
+        if not is_cacheable_request(req.method, req.scheme) or \
+                req.pretty_host in self._no_cache:
             flow.metadata["s3mp_action"] = "bypass"
             return
         if not self._ok:
@@ -386,6 +394,12 @@ class MediaCacheAddon:
         file its bytes belong."""
         response, key = flow.response, flow.metadata["s3mp_key"]
         assert response is not None
+        # a name that turned out to lead to an excluded address; behind another
+        # proxy the address is that proxy's and says nothing
+        server = flow.server_conn
+        if server.peername and not server.via and \
+                server.peername[0] in self._no_cache:
+            return None
         start, total = 0, None
         encoded = response.headers.get(
             "content-encoding", "identity").lower() != "identity"

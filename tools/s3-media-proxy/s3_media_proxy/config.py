@@ -25,6 +25,10 @@ def _load_env_file() -> None:
         load_dotenv(default)
 
 
+# this machine and the home network: already as close as the bucket is
+NO_CACHE_HOSTS = "localhost,127.0.0.0/8,::1,192.168.0.0/16"
+
+
 @dataclass
 class Config:
     endpoint: str = "http://127.0.0.1:9000"
@@ -36,6 +40,10 @@ class Config:
     # content-type prefixes eligible for caching
     content_types: list[str] = field(
         default_factory=lambda: ["image/", "video/", "audio/", "font/"]
+    )
+    # hosts whose files are never cached: names, addresses or networks
+    no_cache_hosts: list[str] = field(
+        default_factory=lambda: NO_CACHE_HOSTS.split(",")
     )
     # days until S3 deletes a stored file; 0 keeps files forever
     expire_days: int = 7
@@ -88,6 +96,14 @@ class Config:
                     "S3MP_CONTENT_TYPES", "image/,video/,audio/,font/"
                 ).split(",")
                 if t.strip()
+            ],
+            # set but empty means no exceptions
+            no_cache_hosts=[
+                h.strip()
+                for h in os.environ.get(
+                    "S3MP_NO_CACHE_HOSTS", NO_CACHE_HOSTS
+                ).split(",")
+                if h.strip()
             ],
             expire_days=_int("S3MP_EXPIRE_DAYS", cls.expire_days),
             max_cache_bytes=_int("S3MP_MAX_CACHE_BYTES", cls.max_cache_bytes),

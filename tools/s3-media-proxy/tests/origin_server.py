@@ -199,8 +199,8 @@ def make_handler(serve_dir: str) -> type[BaseHTTPRequestHandler]:
             self._write(body)
 
         def do_HEAD(self) -> None:  # noqa: N802
-            # reject HEAD like CDNs that only allow GET/OPTIONS (e.g. bunkr's
-            # signed-URL CDN): the proxy must not depend on HEAD
+            # reject HEAD like CDNs that only allow GET/OPTIONS, as some
+            # signed-URL CDNs do: the proxy must not depend on HEAD
             self.send_response(405)
             self.send_header("Allow", "GET, OPTIONS")
             self.send_header("Content-Length", "0")

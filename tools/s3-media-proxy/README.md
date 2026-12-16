@@ -25,10 +25,13 @@ Every media response carries an `X-S3-Media-Cache` debug header:
 | `hit` | served from the bucket, origin not contacted |
 | `revalidated` | copy was stale; origin returned 304; stored copy served |
 | `hit-range` | a `Range` request served as a `206` slice of the cached body, or of a file still being saved |
-| `bypass` | streamed through, not saved (non-GET, non-media, `no-store`, too big, S3 unavailable) |
+| `bypass` | streamed through, not saved (non-GET, non-media, `no-store`, too big, excluded host, S3 unavailable) |
 
 Policy details (see `s3_media_proxy/policy.py`):
 - Only `GET`, `200`, and content types matching `S3MP_CONTENT_TYPES` (default `image/,video/,audio/,font/`) are cached.
+- Nothing from this machine or the home network is cached, by address (`localhost`, `192.168.*`) or by a name that leads
+  there. `S3MP_NO_CACHE_HOSTS` replaces that list: host names (subdomains included), addresses, and networks such as
+  `10.0.0.0/8`.
 - `Cache-Control: no-store` is honored (never stored). `no-cache` is stored but always revalidated. `private` is ignored — this proxy serves exactly one local user.
 - Freshness comes from `max-age`/`s-maxage`, falling back to `Expires - Date`; responses without any freshness info are cached but revalidated on every use.
 - Stale copies revalidate with `If-None-Match`/`If-Modified-Since`; a 304 refreshes the entry, a changed 200 replaces it.
@@ -169,6 +172,7 @@ curl -x http://127.0.0.1:8080 -D - -o /dev/null https://www.wikipedia.org/portal
 | `S3MP_LISTEN_HOST` | `127.0.0.1` | proxy listen address |
 | `S3MP_EXPIRE_DAYS` | `7` | days until S3 deletes a stored file; `0` keeps files forever |
 | `S3MP_CONTENT_TYPES` | `image/,video/,audio/,font/` | cacheable content-type prefixes |
+| `S3MP_NO_CACHE_HOSTS` | `localhost,127.0.0.0/8,::1,192.168.0.0/16` | hosts whose files are never cached; empty for none |
 | `S3MP_MAX_CACHE_BYTES` | `104857600` | responses larger than this are not stored |
 | `S3MP_SEED_RANGES` | `1` | download the part of a file the player skipped, so it can be stored |
 | `S3MP_SEED_CONCURRENCY` | `3` | how many files at once; `0` is the same as `S3MP_SEED_RANGES=0` |

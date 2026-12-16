@@ -49,7 +49,54 @@ def media_flow(size=1000, url="http://site/v.mp4"):
     flow.response.headers.clear()
     flow.response.headers["content-type"] = "video/mp4"
     flow.response.headers["content-length"] = str(size)
+    flow.server_conn.peername = ("203.0.113.7", 80)
     return flow
+
+
+class Untouchable(FakeStore):
+    def get_meta(self, key):
+        raise AssertionError("looked up in the bucket")
+
+
+def outcome(url, peer="203.0.113.7", via=None, store=None, **config):
+    """What becomes of a media file requested from this address."""
+    seen = []
+
+    async def scenario(addon):
+        flow = media_flow(url=url)
+        flow.server_conn.peername = (peer, 80)
+        flow.server_conn.via = via
+        response, flow.response = flow.response, None
+        await addon.request(flow)
+        flow.response = response
+        addon.responseheaders(flow)
+        seen.append(flow.response.headers["x-s3-media-cache"])
+        assert bool(addon._partials) == (seen[0] == "miss")
+
+    run(scenario, store, **config)
+    return seen[0]
+
+
+@pytest.mark.parametrize("host", [
+    "192.168.0.84:8040", "192.168.255.1", "localhost:3000", "app.localhost",
+    "127.0.0.1", "127.0.1.1:8080", "[::1]:8080"])
+def test_local_hosts_are_left_alone(host):
+    assert outcome(f"http://{host}/v.mp4", store=Untouchable()) == "bypass"
+
+
+def test_names_that_lead_to_local_addresses():
+    assert outcome("http://nas/v.mp4", "192.168.0.5") == "bypass"
+    assert outcome("http://nas/v.mp4", "::ffff:192.168.0.5") == "bypass"
+    assert outcome("http://site/v.mp4") == "miss"
+    # reached through another proxy on the home network: not a local site
+    assert outcome("http://site/v.mp4", "192.168.0.5",
+                   via=("http", ("192.168.0.5", 8118))) == "miss"
+
+
+def test_the_list_can_be_changed():
+    local = "http://192.168.0.5/v.mp4"
+    assert outcome(local, "192.168.0.5", no_cache_hosts=[]) == "miss"
+    assert outcome("http://cdn.site/v.mp4", no_cache_hosts=["site"]) == "bypass"
 
 
 @pytest.mark.parametrize("setting", [0, -1])

@@ -17,10 +17,11 @@ Traced inputs and their producers:
 
 from __future__ import annotations
 
+import ipaddress
 import time
 from email.utils import parsedate_to_datetime
 from itertools import combinations
-from typing import Mapping, Optional
+from typing import Iterable, Mapping, Optional
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
 # headers that must never be replayed from a stored copy: hop-by-hop framing,
@@ -103,7 +104,7 @@ GENERIC_TYPES = {
 }
 
 # extensions trusted as media when the origin only says "octet-stream"
-# (file-host CDNs like bunkr serve videos this way)
+# (some file hosts serve videos this way)
 MEDIA_EXTENSIONS = (
     ".mp4", ".m4s", ".webm", ".mkv", ".mov", ".avi", ".ts", ".flv",
     ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac",
@@ -222,6 +223,35 @@ def is_cacheable_request(method: str, scheme: str) -> bool:
     """GET-only, http/https only. Range requests are allowed and served as
     slices from the cached full body (see parse_range)."""
     return method == "GET" and scheme in ("http", "https")
+
+
+class HostList:
+    """Hosts named by address (``127.0.0.1``), network (``192.168.0.0/16``) or
+    name; a name covers its subdomains as well."""
+
+    def __init__(self, entries: Iterable[str]):
+        self.networks, self.names = [], []
+        for entry in entries:
+            try:
+                self.networks.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                name = entry.lower().removeprefix("*").strip(".")
+                if not name or set(name) & set("/*:"):
+                    raise ValueError(
+                        f"{entry!r} is not a host name, an address or a "
+                        f"network like 192.168.0.0/16 (ports do not count)") from None
+                self.names.append(name)
+
+    def __contains__(self, host: str | None) -> bool:
+        host = (host or "").strip("[]").rstrip(".").lower()
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            return any(host == name or host.endswith(f".{name}")
+                       for name in self.names)
+        # IPv4 on a dual-stack socket: ::ffff:192.168.0.1
+        address = getattr(address, "ipv4_mapped", None) or address
+        return any(address in network for network in self.networks)
 
 
 def parse_range(value: str | None, total: int) -> Optional[tuple[int, int]]:

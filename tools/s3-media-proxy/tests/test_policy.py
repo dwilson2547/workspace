@@ -5,7 +5,11 @@ a request the origin would have answered the same way."""
 
 import time
 
+import pytest
+
+from s3_media_proxy.config import Config
 from s3_media_proxy.policy import (
+    HostList,
     accept_allows,
     cache_key,
     cors_allows,
@@ -81,18 +85,18 @@ class TestIsFresh:
 
 class TestCacheKey:
     def test_plain_url_unchanged(self):
-        url = "https://media.redgifs.com/Fish-mobile.m4s"
+        url = "https://media.example/clip-mobile.m4s"
         assert cache_key(url) == url
 
     def test_identity_params_unchanged(self):
-        # reddit preview sizes live in the query and ARE the identity
-        url = "https://preview.redd.it/pic.jpeg?width=1080&crop=smart"
+        # preview sizes live in the query and ARE the identity
+        url = "https://img.example/pic.jpeg?width=1080&crop=smart"
         assert cache_key(url) == url
 
     def test_token_param_normalized(self):
-        url = ("https://c2ch-b.cdn.cr/storage/media/x.mp4"
+        url = ("https://cdn.example/storage/media/x.mp4"
                "?token=9b16e2b3f3de&ex=1797383282")
-        assert cache_key(url) == "https://c2ch-b.cdn.cr/storage/media/x.mp4"
+        assert cache_key(url) == "https://cdn.example/storage/media/x.mp4"
 
     def test_signature_params_normalized(self):
         url = "https://cdn.example/file.mp4?X-Amz-Signature=abc&x-amz-expires=60"
@@ -223,7 +227,7 @@ class TestCacheableResponse:
         )
 
     def test_octet_stream_with_media_extension_is_cached(self):
-        # bunkr-style CDN: generic type, media only visible in the path
+        # generic type, media only visible in the path
         assert is_cacheable_response(
             self.MP4_URL, 200, "application/octet-stream", None, MEDIA,
             1000, 10_000
@@ -249,13 +253,13 @@ class TestLooksLikeMedia:
 
     def test_octet_stream_mp4(self):
         assert looks_like_media(
-            "https://cdn.cr/storage/x.mp4?token=1",
+            "https://cdn.example/storage/x.mp4?token=1",
             "application/octet-stream", MEDIA)
 
     def test_octet_stream_query_only(self):
         # media extension must come from the path, not the query string
         assert not looks_like_media(
-            "https://cdn.cr/download?file=x.mp4",
+            "https://cdn.example/download?file=x.mp4",
             "application/octet-stream", MEDIA)
 
     def test_real_types_beat_extension(self):
@@ -315,3 +319,34 @@ def test_parse_content_range():
     assert parse_content_range("bytes 5-9/10") == (5, 9, 10)
     for bad in (None, "", "bytes 5-9/*", "bytes */10", "bytes 5-10/10", "5-9/10"):
         assert parse_content_range(bad) is None
+
+
+class TestHostList:
+    def test_default(self):
+        hosts = HostList(Config().no_cache_hosts)
+        for host in ("localhost", "LOCALHOST.", "127.0.0.1", "::1",
+                     "192.168.0.1", "::ffff:192.168.0.1"):
+            assert host in hosts, host
+        for host in ("192.169.0.1", "192.168.0.1.example.com", "8.8.8.8",
+                     "notlocalhost", "192.168.example.com", "", None):
+            assert host not in hosts, host
+
+    def test_names_cover_subdomains(self):
+        for entry in ("example.com", "*.example.com", ".Example.com"):
+            hosts = HostList([entry])
+            assert "example.com" in hosts and "a.b.example.com" in hosts
+            assert "badexample.com" not in hosts
+
+    @pytest.mark.parametrize("entry", ["192.168.*", "192.168.0.0/99", "*", "nas:8080"])
+    def test_mistakes_are_reported(self, entry):
+        with pytest.raises(ValueError, match="192.168.0.0/16"):
+            HostList([entry])
+
+    def test_from_env(self, monkeypatch):
+        monkeypatch.setenv("S3MP_ENV_FILE", "/nonexistent")
+        monkeypatch.delenv("S3MP_NO_CACHE_HOSTS", raising=False)
+        assert Config.from_env().no_cache_hosts == Config().no_cache_hosts
+        monkeypatch.setenv("S3MP_NO_CACHE_HOSTS", " nas.lan, 10.0.0.0/8 ")
+        assert Config.from_env().no_cache_hosts == ["nas.lan", "10.0.0.0/8"]
+        monkeypatch.setenv("S3MP_NO_CACHE_HOSTS", "")
+        assert Config.from_env().no_cache_hosts == []
