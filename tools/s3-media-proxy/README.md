@@ -1,10 +1,10 @@
 # s3-media-proxy
 
-A local proxy that gives your browser a durable, S3-backed second-level cache for page media.
+A local proxy that keeps page media in S3 for a week, so that neither the browser nor scripts download it twice.
 As you browse, images/video/audio/fonts are saved to a MinIO/S3 bucket as they stream past; repeat
 requests are served straight from the bucket while the cached copy is fresh, with 304
 revalidation when it goes stale. The browser keeps its own local cache — this sits in front of
-it as a shared, wipe-proof tier.
+it as a shared tier that survives clearing the browser.
 
 ```text
 browser ──► mitmproxy (this addon) ──► internet
@@ -12,7 +12,7 @@ browser ──► mitmproxy (this addon) ──► internet
               │  hit:  serve from S3 (no origin request)
               │  stale: conditional request → 304 → serve S3 copy
               ▼
-           MinIO / S3 bucket (durable archive — nothing is ever deleted)
+           MinIO / S3 bucket (files expire after 7 days)
 ```
 
 ## How it behaves
@@ -32,7 +32,9 @@ Policy details (see `s3_media_proxy/policy.py`):
 - `Cache-Control: no-store` is honored (never stored). `no-cache` is stored but always revalidated. `private` is ignored — this proxy serves exactly one local user.
 - Freshness comes from `max-age`/`s-maxage`, falling back to `Expires - Date`; responses without any freshness info are cached but revalidated on every use.
 - Stale copies revalidate with `If-None-Match`/`If-Modified-Since`; a 304 refreshes the entry, a changed 200 replaces it.
-- Nothing is ever evicted: the bucket doubles as a browsing-media archive.
+- Files are deleted 7 days after they were downloaded (`S3MP_EXPIRE_DAYS`; `0` keeps them forever). The proxy sets
+  this as a lifecycle rule on its prefix when it starts, and S3 does the deleting, so it also happens while the proxy
+  is off. Being used again does not extend it. S3 rounds up to the next midnight UTC.
 - Every origin response streams to the browser as it arrives; nothing waits for the whole body or for the upload.
 - If S3 stops answering, the request that notices waits at most a few seconds (`S3MP_S3_TIMEOUT`), then the proxy
   passes everything through and checks every 5 s until S3 is back. The same applies when S3 is down at startup.
@@ -91,7 +93,30 @@ newest 5000 entries are indexed. Runs off the bucket directly, no proxy needed.
 `.venv/bin/python -m s3_media_proxy.cleanup` lists what earlier versions left
 in the bucket that the current one would file differently: outdated stored
 headers, entries under old keys, and identical copies. Nothing changes until
-it is run again with `--apply` (stop the proxy first).
+it is run again with `--apply`.
+
+### From scripts
+
+Through the proxy, like the browser (a miss is downloaded and stored):
+
+```bash
+curl -x http://127.0.0.1:8080 --cacert ~/.mitmproxy/mitmproxy-ca-cert.pem -o out.mp4 "$URL"
+```
+
+Or straight from the bucket, without contacting the origin. This also works when the proxy is off, when the copy is
+stale, and when a signed link has expired (through the proxy, a stale copy needs the origin to confirm it):
+
+```python
+# run in this folder with .venv/bin/python
+from s3_media_proxy.config import Config
+from s3_media_proxy.policy import cache_key
+from s3_media_proxy.store import S3Store
+
+store = S3Store(Config.from_env())
+key = cache_key(url)  # drops signing parameters, so any signed link to the file will do
+if meta := store.get_meta(key):  # url, content_type, size, stored_at, headers, ...
+    body = store.get_body(key)
+```
 
 ### One-command browser launch (WSL Chrome)
 
@@ -135,6 +160,7 @@ curl -x http://127.0.0.1:8080 -D - -o /dev/null https://www.wikipedia.org/portal
 | `S3MP_BUCKET` | `media-cache` | bucket name (created if missing) |
 | `S3MP_PROXY_PORT` | `8080` | proxy listen port |
 | `S3MP_LISTEN_HOST` | `127.0.0.1` | proxy listen address |
+| `S3MP_EXPIRE_DAYS` | `7` | days until S3 deletes a stored file; `0` keeps files forever |
 | `S3MP_CONTENT_TYPES` | `image/,video/,audio/,font/` | cacheable content-type prefixes |
 | `S3MP_MAX_CACHE_BYTES` | `104857600` | responses larger than this are not stored |
 | `S3MP_SEED_RANGES` | `1` | download the part of a file the player skipped, so it can be stored |

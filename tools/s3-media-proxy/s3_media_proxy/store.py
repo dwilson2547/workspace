@@ -3,13 +3,16 @@
   <prefix>/meta/<sha256(url)>  — JSON metadata (freshness, validators, headers)
   <prefix>/body/<sha256(url)>  — the decoded response body
 
-Nothing is ever deleted — the bucket is a durable archive as well as a cache.
+S3 itself deletes both after Config.expire_days, through a lifecycle rule on
+the prefix. Updating the metadata (a revalidation) restarts its days but not the
+body's, so metadata can outlive its body; that counts as a missing entry.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import threading
 from typing import Any, Optional
 
@@ -122,6 +125,40 @@ class S3Store:
                 )
         except BotoCoreError as exc:
             raise StoreUnavailable(f"S3 unreachable: {exc}") from exc
+        try:
+            self.ensure_expiry()
+        except (ClientError, BotoCoreError) as exc:
+            # worth knowing, but no reason to go without the cache
+            logging.warning(f"s3-media-proxy: files will not expire: {exc}")
+
+    def ensure_expiry(self) -> None:
+        """Have S3 delete entries after expire_days, which then also happens
+        while the proxy is not running. Other rules on the bucket stay."""
+        bucket, days = self.config.bucket, self.config.expire_days
+        name = f"s3-media-proxy {self.config.prefix}"
+        try:
+            rules = self.fast.get_bucket_lifecycle_configuration(
+                Bucket=bucket)["Rules"]
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "NoSuchLifecycleConfiguration":
+                raise
+            rules = []
+        ours = [r for r in rules if r.get("ID") == name]
+        if [r.get("Expiration", {}).get("Days") for r in ours] == \
+                ([days] if days > 0 else []):
+            return
+        rules = [r for r in rules if r not in ours]
+        if days > 0:
+            rules.append({
+                "ID": name, "Status": "Enabled",
+                "Filter": {"Prefix": f"{self.config.prefix}/"},
+                "Expiration": {"Days": days},
+            })
+        if rules:
+            self.fast.put_bucket_lifecycle_configuration(
+                Bucket=bucket, LifecycleConfiguration={"Rules": rules})
+        else:
+            self.fast.delete_bucket_lifecycle(Bucket=bucket)
 
     # -- operations ---------------------------------------------------------
 

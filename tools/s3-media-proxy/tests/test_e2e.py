@@ -729,9 +729,24 @@ class TestBucketTools:
 
         todo = plan(box)
         assert self.names(box) == before, "planning must not write"
+        # the proxy updates one entry and stores another before it is applied
+        self.entry(box, f"{u}/busy.png", headers={"Age": "1"}, stored_at=1)
+        self.entry(box, f"{u}/late.mp4?token=1", b"old", stored_at=1)
+        stale = plan(box)
+        self.entry(box, f"{u}/busy.png", b"v2", headers={"Age": "2"}, stored_at=9)
+        self.entry(box, f"{u}/late.mp4", b"new", stored_at=9)
+        assert apply(box, {**stale, "delete": [], "differs": [],
+                           "headers": [e for e in stale["headers"] if "busy" in e["key"]],
+                           "move": [e for e in stale["move"] if "late" in e["key"]]}) == 2
+        assert box.get_meta(f"{u}/busy.png")["headers"] == {"Age": "2"}
+        assert box.get_body(f"{u}/late.mp4") == b"new"
+        for key in (f"{u}/busy.png", f"{u}/late.mp4", f"{u}/late.mp4?token=1"):
+            for k in (box.meta_key(key), box.body_key(key)):
+                box.client.delete_object(Bucket=box.config.bucket, Key=k)
+
         assert {k: len(v) for k, v in todo.items()} == {
             "headers": 1, "move": 1, "delete": 2, "differs": 1}
-        apply(box, todo)
+        assert apply(box, todo) == 0
 
         assert box.get_body(f"{u}/v.mp4") == b"video"
         assert box.get_meta(f"{u}/v.mp4")["url"] == f"{u}/v.mp4?token=3"
@@ -741,6 +756,39 @@ class TestBucketTools:
         assert len(self.names(box)) == 2 * 8
         again = plan(box)
         assert not (again["headers"] or again["move"] or again["delete"])
+
+    def test_expiry(self, proxy, box, store):
+        from dataclasses import replace
+        from datetime import datetime, timezone
+
+        def rules():
+            return {r["ID"]: r["Expiration"]["Days"] for r in
+                    box.client.get_bucket_lifecycle_configuration(
+                        Bucket=box.config.bucket)["Rules"]}
+
+        assert rules() == {"s3-media-proxy s3mp": 7}, "set by the proxy"
+        box.ensure_expiry()
+        mine = f"s3-media-proxy {box.config.prefix}"
+        assert rules() == {"s3-media-proxy s3mp": 7, mine: 7}
+        self.entry(box, "https://x.y/a.png")
+        head = box.client.head_object(
+            Bucket=box.config.bucket, Key=box.body_key("https://x.y/a.png"))
+        # the server's own calculation: whole days, rounded up to midnight
+        assert mine in head["Expiration"]
+        when = datetime.strptime(head["Expiration"].split('"')[1],
+                                 "%a, %d %b %Y %H:%M:%S GMT")
+        days = (when.replace(tzinfo=timezone.utc) -
+                datetime.now(timezone.utc)).total_seconds() / 86400
+        assert 7 <= days <= 8
+        S3Store(replace(box.config, expire_days=3)).ensure_expiry()
+        assert rules()[mine] == 3
+        S3Store(replace(box.config, expire_days=0)).ensure_expiry()
+        assert rules() == {"s3-media-proxy s3mp": 7}
+        S3Store(replace(store.config, expire_days=0)).ensure_expiry()
+        with pytest.raises(ClientError):
+            rules()
+        store.ensure_bucket()
+        assert rules() == {"s3-media-proxy s3mp": 7}
 
     def test_gallery(self, box, monkeypatch):
         from s3_media_proxy.gallery import Gallery
@@ -759,7 +807,12 @@ class TestBucketTools:
         self.entry(box, f"{u}/a.mp3", stored_at=3, content_type="audio/mpeg")
         self.entry(box, f"{u}/f.woff2", stored_at=4, content_type="font/woff2")
 
+        self.entry(box, f"{u}/expired.png", content_type="image/png")
+        box.client.delete_object(
+            Bucket=box.config.bucket, Key=box.body_key(f"{u}/expired.png"))
+
         page = gallery.render("")
+        assert "expired.png" not in page
         assert page.index("f.woff2") < page.index("a.mp3") < page.index("v.mp4")
         assert "oldest.png" not in page and "3 items (and 1 older)" in page
         assert "load(this,'video'" in page and "load(this,'audio'" in page

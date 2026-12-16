@@ -11,7 +11,8 @@ Three things, all safe to repeat:
            is kept, and only copies with identical content are deleted
   differs  same key but other content: listed, and left alone
 
-Run it while the proxy is stopped.
+The proxy may keep running: whatever it has stored or updated since the plan
+was made is skipped, and left for the next run.
 """
 
 from __future__ import annotations
@@ -37,6 +38,16 @@ def content_hash(store: S3Store, h: str) -> str:
     return digest.hexdigest()
 
 
+def load(store: S3Store, h: str) -> dict[str, Any] | None:
+    """One entry's metadata with its hash; None when it is gone."""
+    try:
+        raw = store.client.get_object(
+            Bucket=store.config.bucket, Key=f"{store.config.prefix}/meta/{h}")
+    except store.client.exceptions.NoSuchKey:
+        return None
+    return {**json.loads(raw["Body"].read()), "hash": h}
+
+
 def plan(store: S3Store) -> dict[str, list[Any]]:
     """What to change. Reads only."""
     bucket, prefix = store.config.bucket, store.config.prefix
@@ -47,12 +58,8 @@ def plan(store: S3Store) -> dict[str, list[Any]]:
         for o in page.get("Contents", [])
     ]
 
-    def load(h: str) -> dict[str, Any]:
-        raw = store.client.get_object(Bucket=bucket, Key=f"{prefix}/meta/{h}")
-        return {**json.loads(raw["Body"].read()), "hash": h}
-
     with ThreadPoolExecutor(16) as pool:
-        entries = list(pool.map(load, hashes))
+        entries = [e for e in pool.map(lambda h: load(store, h), hashes) if e]
 
     groups: dict[str, list[dict]] = {}
     for e in entries:
@@ -83,7 +90,8 @@ def plan(store: S3Store) -> dict[str, list[Any]]:
     return todo
 
 
-def apply(store: S3Store, todo: dict[str, list[Any]]) -> None:
+def apply(store: S3Store, todo: dict[str, list[Any]]) -> int:
+    """Returns how many entries were skipped."""
     bucket, prefix = store.config.bucket, store.config.prefix
 
     def delete(h: str) -> None:
@@ -96,23 +104,40 @@ def apply(store: S3Store, todo: dict[str, list[Any]]) -> None:
         return {**{k: v for k, v in e.items() if k not in ("hash", "key")},
                 "headers": replayable_headers(e["headers"])}
 
+    def changed(e: dict[str, Any]) -> bool:
+        return load(store, e["hash"]) != {
+            k: v for k, v in e.items() if k != "key"}
+
+    skipped = 0
     moved = {e["hash"] for e in todo["move"]}
+    replaced = {}  # copies sitting where the kept one moves to
     for e in todo["delete"]:
-        if e["hash"] != store._hash(e["key"]):
+        if e["hash"] == store._hash(e["key"]):
+            replaced[e["hash"]] = e
+        else:
             delete(e["hash"])
-        # else: it sits where the kept copy moves to, and gets overwritten
     for e in todo["move"]:
+        target = store._hash(e["key"])
+        if changed(replaced[target]) if target in replaced \
+                else load(store, target):
+            skipped += 1
+            continue
         store.client.copy(
             {"Bucket": bucket, "Key": f"{prefix}/body/{e['hash']}"},
             bucket, store.body_key(e["key"]))
         store.touch_meta(e["key"], clean(e))
         delete(e["hash"])
     for e in todo["headers"]:
-        if e["hash"] not in moved:
+        if e["hash"] in moved:
+            continue
+        if changed(e):
+            skipped += 1
+        else:
             store.client.put_object(
                 Bucket=bucket, Key=f"{prefix}/meta/{e['hash']}",
                 Body=json.dumps(clean(e)).encode(),
                 ContentType="application/json")
+    return skipped
 
 
 def main() -> None:
@@ -127,8 +152,8 @@ def main() -> None:
             print(f"  {e['hash'][:12]}  {(e.get('size') or 0) / 1e6:8.1f} MB"
                   f"  {cache_key(e['url'])[:100]}")
     if "--apply" in sys.argv[1:]:
-        apply(store, todo)
-        print("done")
+        skipped = apply(store, todo)
+        print(f"done; {skipped} skipped because they changed meanwhile")
     else:
         print("nothing changed; run again with --apply to do this")
 

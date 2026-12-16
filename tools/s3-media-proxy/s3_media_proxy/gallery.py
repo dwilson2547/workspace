@@ -114,11 +114,16 @@ class Gallery:
         """Metadata of the newest LIMIT entries, newest first. Listing is
         cheap and in key (hash) order, so everything is listed and sorted by
         date; metadata is only read for entries that are new or changed."""
-        listed: list[dict] = []
-        pages = self.store.client.get_paginator("list_objects_v2").paginate(
-            Bucket=self.config.bucket, Prefix=f"{self.config.prefix}/meta/")
-        for page in pages:
-            listed.extend(page.get("Contents", []))
+        def listing(kind: str) -> list[dict]:
+            pages = self.store.client.get_paginator("list_objects_v2").paginate(
+                Bucket=self.config.bucket,
+                Prefix=f"{self.config.prefix}/{kind}/")
+            return [o for page in pages for o in page.get("Contents", [])]
+
+        # metadata can outlive its body (see store.py)
+        bodies = {o["Key"].rsplit("/", 1)[-1] for o in listing("body")}
+        listed = [o for o in listing("meta")
+                  if o["Key"].rsplit("/", 1)[-1] in bodies]
         self.stored = len(listed)
         listed.sort(key=lambda o: o["LastModified"], reverse=True)
         etags = {o["Key"]: o["ETag"] for o in listed[:self.LIMIT]}

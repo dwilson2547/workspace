@@ -37,6 +37,8 @@ class Config:
     content_types: list[str] = field(
         default_factory=lambda: ["image/", "video/", "audio/", "font/"]
     )
+    # days until S3 deletes a stored file; 0 keeps files forever
+    expire_days: int = 7
     # larger files are passed through, never stored
     max_cache_bytes: int = 100 * 1024 * 1024
     # create the bucket if it does not exist (convenient for dev MinIO)
@@ -87,6 +89,7 @@ class Config:
                 ).split(",")
                 if t.strip()
             ],
+            expire_days=_int("S3MP_EXPIRE_DAYS", cls.expire_days),
             max_cache_bytes=_int("S3MP_MAX_CACHE_BYTES", cls.max_cache_bytes),
             create_bucket=os.environ.get(
                 "S3MP_CREATE_BUCKET", "1" if cls.create_bucket else "0"
