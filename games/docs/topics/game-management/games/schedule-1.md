@@ -61,9 +61,9 @@ mods on top of it do not work on the current branch, see above.)
 - `MelonLoader/`, `version.dll` — MelonLoader is installed (`version.dll` is its proxy).
 - `Mods/`, `Plugins/`, `UserData/` — MelonLoader's standard folders are present.
 - `vortex.deployment.json` — Vortex is actively managing/deploying mods here.
-- Also present: `bepinex/`, `doorstop_config.ini`, `winhttp.dll` — remnants of a BepInEx loader.
-  MelonLoader is the active loader; leave BepInEx alone unless a specific mod calls for it, and
-  don't run two loaders fighting over the same hooks if something misbehaves.
+- `bepinex/` — leftover folder from a BepInEx loader. Its `winhttp.dll` and `doorstop_config.ini` were
+  gone from the game root by 2026-12-15, so it no longer starts. MelonLoader is the active loader;
+  don't run two loaders at once.
 
 ## Known problem: saves missing from the menu (2026-12-15, beta 0.4.8f9)
 
