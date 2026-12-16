@@ -44,6 +44,13 @@ Policy details (see `s3_media_proxy/policy.py`):
   clients that name the format in `Accept` (others get an entry of their own, one per set of formats they name).
 - Metadata without its body (deleted by hand, or by a lifecycle rule) counts as a miss, and the file is stored again.
 
+### Sites that only fail behind the proxy
+
+Many servers leave a certificate out of their chain. Browsers fetch the missing one themselves; mitmproxy alone answers
+`502` with `Certificate verify failed: unable to get local issuer certificate`, which shows as a video that never
+loads. `chains.py` fetches it as a browser would, once, into `~/.cache/s3-media-proxy/intermediates`. Verification
+stays as strict as before: the result still has to lead to a trusted root.
+
 ### Cache keys
 
 A URL is its own key, minus the query parameters that only sign it, since those change on every page load
@@ -181,6 +188,7 @@ curl -x http://127.0.0.1:8080 -D - -o /dev/null https://www.wikipedia.org/portal
 - `tests/test_policy.py` — unit tests for cacheability/freshness rules.
 - `tests/test_capture.py` — assembling files from pieces, interruptions, changed files.
 - `tests/test_addon.py` — the addon's decisions when the store fails or is busy.
+- `tests/test_chains.py` — incomplete, untrusted and mismatched certificate chains, with a CA of its own.
 - `tests/test_e2e.py` — spins up a real MinIO container, a local origin with
   conditional-GET support, and the proxy; drives it with curl over both HTTP
   and HTTPS (full MITM path) and asserts bucket contents.

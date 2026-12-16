@@ -26,6 +26,7 @@ EXTRA=()
 
 nohup .venv/bin/mitmdump \
     -s s3_media_proxy/addon.py \
+    -s s3_media_proxy/chains.py \
     --listen-host "${S3MP_LISTEN_HOST:-127.0.0.1}" \
     -p "$PORT" \
     "${EXTRA[@]-}" \
