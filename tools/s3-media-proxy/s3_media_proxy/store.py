@@ -10,36 +10,89 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from typing import Any, Optional
 
 import boto3
+from boto3.exceptions import Boto3Error
+from boto3.s3.transfer import TransferConfig
+from botocore.config import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import Config
+
+
+# parts of a big upload (8 MB each) are held in memory while being sent or
+# waiting to be; the defaults allow ten of each per file, far more than a
+# background upload to a nearby server needs
+UPLOAD = TransferConfig(max_concurrency=2)
+UPLOAD.max_in_memory_upload_chunks = 2
 
 
 class StoreUnavailable(Exception):
     """Raised when S3 cannot be reached; the addon degrades to passthrough."""
 
 
+class EntryUnusable(Exception):
+    """S3 is fine, but this one object is missing or was refused."""
+
+
+def _failure(exc: Exception, writing: bool = False) -> Exception:
+    """Tell the two apart. Mistaking one bad object for an outage would switch
+    the cache off for everything each time that object is asked for."""
+    if isinstance(exc, ClientError):  # S3 answered
+        code = exc.response.get("Error", {}).get("Code", "")
+        status = exc.response.get("ResponseMetadata", {}).get(
+            "HTTPStatusCode", 0)
+        # credentials, rate limits and server errors concern every read; a
+        # refused write leaves reading as it was
+        ours = 400 <= status < 500 and status not in (401, 403, 429)
+        if code != "NoSuchBucket" and (writing or ours):
+            return EntryUnusable(str(exc))
+    return StoreUnavailable(str(exc))
+
+
 class S3Store:
     def __init__(self, config: Config):
         self.config = config
         self._client: Any = None
+        self._fast: Any = None
+        self._lock = threading.Lock()  # clients are created on first use
+
+    def _connect(self, **options: Any) -> Any:
+        return boto3.session.Session().client(
+            "s3",
+            endpoint_url=self.config.endpoint,
+            aws_access_key_id=self.config.access_key,
+            aws_secret_access_key=self.config.secret_key,
+            # MinIO ignores the region; AWS wants one, us-east-1 is the
+            # canonical default for non-regional S3 buckets.
+            region_name="us-east-1",
+            # never through a proxy from the environment: it may be this one
+            config=BotoConfig(proxies={}, max_pool_connections=32, **options),
+        )
 
     @property
     def client(self) -> Any:
-        if self._client is None:
-            self._client = boto3.client(
-                "s3",
-                endpoint_url=self.config.endpoint,
-                aws_access_key_id=self.config.access_key,
-                aws_secret_access_key=self.config.secret_key,
-                # MinIO ignores the region; AWS wants one, us-east-1 is the
-                # canonical default for non-regional S3 buckets.
-                region_name="us-east-1",
-            )
-        return self._client
+        """For background work (uploads, metadata updates) and the gallery."""
+        with self._lock:
+            if self._client is None:
+                self._client = self._connect(
+                    connect_timeout=5, read_timeout=30,
+                    retries={"total_max_attempts": 3})
+            return self._client
+
+    @property
+    def fast(self) -> Any:
+        """For reads a browser request is waiting on: one attempt, and an
+        answer within the configured timeout either way."""
+        with self._lock:
+            if self._fast is None:
+                self._fast = self._connect(
+                    connect_timeout=self.config.s3_timeout,
+                    read_timeout=self.config.s3_timeout,
+                    retries={"total_max_attempts": 1})
+            return self._fast
 
     # -- keys ---------------------------------------------------------------
 
@@ -56,7 +109,7 @@ class S3Store:
 
     def ensure_bucket(self) -> None:
         try:
-            self.client.head_bucket(Bucket=self.config.bucket)
+            self.fast.head_bucket(Bucket=self.config.bucket)
         except ClientError:
             if self.config.create_bucket:
                 try:
@@ -74,49 +127,49 @@ class S3Store:
 
     def get_meta(self, url: str) -> Optional[dict[str, Any]]:
         try:
-            obj = self.client.get_object(
+            obj = self.fast.get_object(
                 Bucket=self.config.bucket, Key=self.meta_key(url)
             )
             return json.loads(obj["Body"].read().decode("utf-8"))
-        except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code", "")
-            if code in ("NoSuchKey", "404"):
+        except ValueError:
+            return None  # unreadable entry: treat as absent, gets rewritten
+        except (ClientError, BotoCoreError) as exc:
+            failure = _failure(exc)
+            if isinstance(failure, EntryUnusable):
                 return None
-            raise StoreUnavailable(str(exc)) from exc
-        except BotoCoreError as exc:
-            raise StoreUnavailable(str(exc)) from exc
+            raise failure from exc
 
     def get_body(self, url: str) -> bytes:
         try:
-            obj = self.client.get_object(
+            obj = self.fast.get_object(
                 Bucket=self.config.bucket, Key=self.body_key(url)
             )
             return obj["Body"].read()
         except (ClientError, BotoCoreError) as exc:
-            raise StoreUnavailable(str(exc)) from exc
+            raise _failure(exc) from exc
 
     def head_body(self, url: str) -> int:
         """ContentLength of the stored body, for range math."""
         try:
-            head = self.client.head_object(
+            head = self.fast.head_object(
                 Bucket=self.config.bucket, Key=self.body_key(url)
             )
             return int(head.get("ContentLength", 0))
         except (ClientError, BotoCoreError) as exc:
-            raise StoreUnavailable(str(exc)) from exc
+            raise _failure(exc) from exc
 
     def get_body_range(self, url: str, start: int, end: int) -> bytes:
         """Fetch just one inclusive byte range of the stored body — serving
         a seek into a 100 MB video must not pull the whole object."""
         try:
-            obj = self.client.get_object(
+            obj = self.fast.get_object(
                 Bucket=self.config.bucket,
                 Key=self.body_key(url),
                 Range=f"bytes={start}-{end}",
             )
             return obj["Body"].read()
         except (ClientError, BotoCoreError) as exc:
-            raise StoreUnavailable(str(exc)) from exc
+            raise _failure(exc) from exc
 
     # -- by-hash variants (gallery serves objects it discovered via listing,
     #    without a URL to hash) ----------------------------------------------
@@ -166,17 +219,17 @@ class S3Store:
                 ContentType="application/json",
             )
         except (ClientError, BotoCoreError) as exc:
-            raise StoreUnavailable(str(exc)) from exc
+            raise _failure(exc, writing=True) from exc
 
     def put_stream(self, url: str, meta: dict[str, Any],
                    fileobj: Any, size: int) -> None:
-        """Store from a seekable file-like (seed downloads buffer big files
-        on disk, not in RAM). upload_fileobj switches to multipart for
-        large objects."""
+        """Store from a seekable file-like (big files are assembled on disk,
+        not in RAM). upload_fileobj switches to multipart for large objects."""
         try:
             fileobj.seek(0)
             self.client.upload_fileobj(
-                fileobj, Bucket=self.config.bucket, Key=self.body_key(url)
+                fileobj, Bucket=self.config.bucket, Key=self.body_key(url),
+                Config=UPLOAD,
             )
             meta["size"] = size
             self.client.put_object(
@@ -185,8 +238,8 @@ class S3Store:
                 Body=json.dumps(meta).encode("utf-8"),
                 ContentType="application/json",
             )
-        except (ClientError, BotoCoreError) as exc:
-            raise StoreUnavailable(str(exc)) from exc
+        except (ClientError, BotoCoreError, Boto3Error) as exc:
+            raise _failure(exc, writing=True) from exc
 
     def touch_meta(self, url: str, meta: dict[str, Any]) -> None:
         """Update metadata only (post-304 revalidation refresh)."""
@@ -198,4 +251,4 @@ class S3Store:
                 ContentType="application/json",
             )
         except (ClientError, BotoCoreError) as exc:
-            raise StoreUnavailable(str(exc)) from exc
+            raise _failure(exc, writing=True) from exc

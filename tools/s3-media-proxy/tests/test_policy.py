@@ -1,11 +1,14 @@
 """Scenario tests for the caching policy, derived from the producer notes in
 policy.py: no-store never stores, no-cache forces revalidation inside
-freshness, unknown freshness means never-fresh, Range bypasses."""
+freshness, unknown freshness means never-fresh. A stored copy may only answer
+a request the origin would have answered the same way."""
 
 import time
 
 from s3_media_proxy.policy import (
+    accept_allows,
     cache_key,
+    cors_allows,
     freshness_lifetime,
     is_cacheable_request,
     is_cacheable_response,
@@ -13,7 +16,11 @@ from s3_media_proxy.policy import (
     looks_like_media,
     must_always_revalidate,
     parse_cache_control,
+    parse_content_range,
     parse_range,
+    replayable_headers,
+    variant_key,
+    variant_keys,
 )
 
 MEDIA = ["image/", "video/", "audio/", "font/"]
@@ -90,6 +97,23 @@ class TestCacheKey:
     def test_signature_params_normalized(self):
         url = "https://cdn.example/file.mp4?X-Amz-Signature=abc&x-amz-expires=60"
         assert cache_key(url) == "https://cdn.example/file.mp4"
+
+    def test_params_that_name_the_file_survive_signing(self):
+        # dropping the whole query here served one image for all of them
+        a, b = (cache_key(f"https://x.y/media?id={i}&token=t{i}") for i in (1, 2))
+        assert a != b
+        assert cache_key("https://x.y/a.jpg?ex=1&is=2&hm=3&width=550") == \
+            "https://x.y/a.jpg?width=550"
+        assert cache_key("https://x.y/blob?versionId=7&X-Amz-Signature=s") == \
+            "https://x.y/blob?versionId=7"
+
+    def test_token_that_is_the_file_id_is_kept(self):
+        url = "https://x.y/download?token=FILE-ID"
+        assert cache_key(url) == url
+
+    def test_kept_params_are_not_re_encoded(self):
+        assert cache_key("https://x.y/a.png?b=%20+c&token=t&flag") == \
+            "https://x.y/a.png?b=%20+c&flag"
 
     def test_no_query_unchanged(self):
         assert cache_key("https://x.y/file.mp4") == "https://x.y/file.mp4"
@@ -249,3 +273,45 @@ class TestMustAlwaysRevalidate:
 
     def test_absent(self):
         assert must_always_revalidate(None) is False
+
+
+class TestReplay:
+    def test_one_time_headers_are_dropped(self):
+        kept = {"Content-Type": "image/png", "ETag": "x", "Vary": "Origin"}
+        assert replayable_headers({
+            **kept, "Set-Cookie": "s=1", "content-range": "bytes 5-9/10",
+            "Age": "900", "Content-Length": "5", "Transfer-Encoding": "chunked",
+        }) == kept
+
+    def test_cors(self):
+        site = {"Access-Control-Allow-Origin": "https://a"}
+        assert cors_allows(site, "https://a") and cors_allows(site, None)
+        assert not cors_allows(site, "https://b")
+        assert cors_allows({"access-control-allow-origin": "*"}, "https://b")
+        # stored by a plain <img>, now wanted by a script
+        assert not cors_allows({}, "https://b")
+
+    def test_negotiated_image_formats(self):
+        avif = {"content_type": "image/avif", "headers": {"Vary": "Origin, Accept"}}
+        assert accept_allows(avif, "image/avif,image/webp,*/*;q=0.8")
+        assert not accept_allows(avif, "*/*")
+        assert not accept_allows(avif, None)
+        # "accept-encoding" is not "accept"; a fixed .avif file suits anyone
+        assert accept_allows({**avif, "headers": {"Vary": "accept-encoding"}}, "*/*")
+        assert accept_allows({**avif, "headers": {}}, "*/*")
+        assert accept_allows({**avif, "content_type": "image/jpeg"}, "image/png")
+
+
+def test_variant_keys():
+    chrome = "image/avif,image/webp,image/apng,*/*;q=0.8"
+    assert variant_key("k", chrome) == "k#avif+webp"
+    assert variant_key("k", "image/webp,*/*") == "k#webp"
+    assert variant_key("k", "*/*") == variant_key("k", None) == "k#plain"
+    assert len(set(variant_keys("k"))) == 8
+    assert {"k#avif+webp", "k#webp", "k#plain"} < set(variant_keys("k"))
+
+
+def test_parse_content_range():
+    assert parse_content_range("bytes 5-9/10") == (5, 9, 10)
+    for bad in (None, "", "bytes 5-9/*", "bytes */10", "bytes 5-10/10", "5-9/10"):
+        assert parse_content_range(bad) is None

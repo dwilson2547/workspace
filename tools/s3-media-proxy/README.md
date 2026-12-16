@@ -1,14 +1,14 @@
 # s3-media-proxy
 
 A local proxy that gives your browser a durable, S3-backed second-level cache for page media.
-As you browse, images/video/audio/fonts are teed to a MinIO/S3 bucket on retrieval; repeat
+As you browse, images/video/audio/fonts are saved to a MinIO/S3 bucket as they stream past; repeat
 requests are served straight from the bucket while the cached copy is fresh, with 304
 revalidation when it goes stale. The browser keeps its own local cache — this sits in front of
 it as a shared, wipe-proof tier.
 
 ```text
 browser ──► mitmproxy (this addon) ──► internet
-              │  miss: tee media to S3
+              │  miss: stream to the browser, keep a copy, upload it
               │  hit:  serve from S3 (no origin request)
               │  stale: conditional request → 304 → serve S3 copy
               ▼
@@ -21,11 +21,11 @@ Every media response carries an `X-S3-Media-Cache` debug header:
 
 | Value | Meaning |
 |---|---|
-| `miss` | fetched from origin, stored in the bucket |
+| `miss` | streaming from origin, a copy is being saved |
 | `hit` | served from the bucket, origin not contacted |
 | `revalidated` | copy was stale; origin returned 304; stored copy served |
-| `hit-range` | a `Range` request served as a `206` slice of the cached body |
-| `bypass` | not eligible (non-GET, non-media, `no-store`, uncached Range) |
+| `hit-range` | a `Range` request served as a `206` slice of the cached body, or of a file still being saved |
+| `bypass` | streamed through, not saved (non-GET, non-media, `no-store`, too big, S3 unavailable) |
 
 Policy details (see `s3_media_proxy/policy.py`):
 - Only `GET`, `200`, and content types matching `S3MP_CONTENT_TYPES` (default `image/,video/,audio/,font/`) are cached.
@@ -33,7 +33,36 @@ Policy details (see `s3_media_proxy/policy.py`):
 - Freshness comes from `max-age`/`s-maxage`, falling back to `Expires - Date`; responses without any freshness info are cached but revalidated on every use.
 - Stale copies revalidate with `If-None-Match`/`If-Modified-Since`; a 304 refreshes the entry, a changed 200 replaces it.
 - Nothing is ever evicted: the bucket doubles as a browsing-media archive.
-- If S3 is unreachable, the proxy degrades to plain passthrough (browsing keeps working).
+- Every origin response streams to the browser as it arrives; nothing waits for the whole body or for the upload.
+- If S3 stops answering, the request that notices waits at most a few seconds (`S3MP_S3_TIMEOUT`), then the proxy
+  passes everything through and checks every 5 s until S3 is back. The same applies when S3 is down at startup.
+- Headers that belong to one response rather than to the file (`Set-Cookie`, `Age`, …) are neither stored nor replayed.
+- A stored copy only answers requests the origin would have answered the same way: a copy with another site's
+  `Access-Control-Allow-Origin` is fetched anew, and AVIF/WebP/JXL stored from a `Vary: Accept` response only go to
+  clients that name the format in `Accept` (others get an entry of their own, one per set of formats they name).
+- Metadata without its body (deleted by hand, or by a lifecycle rule) counts as a miss, and the file is stored again.
+
+### Cache keys
+
+A URL is its own key, minus the query parameters that only sign it, since those change on every page load
+(`SIGNING_PARAMS` in `policy.py`). `X-Amz-*` and `X-Goog-*` are dropped from any URL. Generic names such as `token` or
+`expires` are dropped only when the path names a media file (`/x.mp4?token=…`), because elsewhere they may be what
+identifies the file (`/download?token=…`). Unknown parameters always stay. That errs towards storing a file twice
+rather than ever serving the wrong one.
+
+### Video: one download per file
+
+Players fetch a video in ranges: the start, perhaps the index at the end, then onwards from each seek.
+
+1. Each range streams to the player while its bytes are written to the file being assembled (`capture.py`).
+2. When the player has left a file alone for `S3MP_SEED_IDLE` seconds, the part it never fetched is downloaded with
+   the browser's own request headers (cookies, `Referer`), continuing after interruptions. If the player comes back
+   meanwhile, that download stops and the player's takes over.
+3. The complete file is uploaded. Until then, a player returning to a part already held is answered from it.
+
+Replies to a browser's media player are at most `S3MP_RANGE_CHUNK_BYTES` long; the player asks for the next piece by
+itself. Other clients always get the full range they asked for, because `curl` or a scraper would take a short reply
+for the whole file.
 
 ## Setup
 
@@ -54,10 +83,15 @@ Then in your browser:
 
 `./kill.sh` stops it.
 
-`./gallery.sh` opens a local gallery at `http://127.0.0.1:8091` — every cached
-media item rendered inline (images, video players), newest first, with source
-URL, type, size and age; filter by URL substring in the search box. Runs off
-the bucket directly, no proxy needed.
+`./gallery.sh` opens a local gallery at `http://127.0.0.1:8091` — cached media
+rendered inline (images, click-to-load video and audio), newest first, with
+source URL, type, size and age; filter by URL substring in the search box. The
+newest 5000 entries are indexed. Runs off the bucket directly, no proxy needed.
+
+`.venv/bin/python -m s3_media_proxy.cleanup` lists what earlier versions left
+in the bucket that the current one would file differently: outdated stored
+headers, entries under old keys, and identical copies. Nothing changes until
+it is run again with `--apply` (stop the proxy first).
 
 ### One-command browser launch (WSL Chrome)
 
@@ -100,10 +134,16 @@ curl -x http://127.0.0.1:8080 -D - -o /dev/null https://www.wikipedia.org/portal
 | `S3MP_ACCESS_KEY` / `S3MP_SECRET_KEY` | — | credentials |
 | `S3MP_BUCKET` | `media-cache` | bucket name (created if missing) |
 | `S3MP_PROXY_PORT` | `8080` | proxy listen port |
+| `S3MP_LISTEN_HOST` | `127.0.0.1` | proxy listen address |
 | `S3MP_CONTENT_TYPES` | `image/,video/,audio/,font/` | cacheable content-type prefixes |
 | `S3MP_MAX_CACHE_BYTES` | `104857600` | responses larger than this are not stored |
-| `S3MP_SEED_RANGES` | `1` | seed uncached range-requested media with a background full fetch |
-| `S3MP_SEED_CONCURRENCY` | `3` | max concurrent background seed fetches |
+| `S3MP_SEED_RANGES` | `1` | download the part of a file the player skipped, so it can be stored |
+| `S3MP_SEED_CONCURRENCY` | `3` | how many files at once; `0` is the same as `S3MP_SEED_RANGES=0` |
+| `S3MP_SEED_IDLE` | `3` | seconds to leave a file alone before doing so |
+| `S3MP_SEED_ATTEMPTS` | `5` | fruitless attempts in a row before giving up on a file for 10 minutes |
+| `S3MP_RANGE_CHUNK_BYTES` | `2097152` | longest reply to a browser media player |
+| `S3MP_SPOOL_MAX_BYTES` | `4294967296` | disk space (in `$TMPDIR`) for files being assembled; beyond it media streams through unsaved |
+| `S3MP_S3_TIMEOUT` | `2` | seconds to wait for S3 while a request is held up by it |
 | `S3MP_PREFIX` | `s3mp` | object key prefix (`<prefix>/meta|body/<sha256(url)>`) |
 
 ## Tests
@@ -113,6 +153,8 @@ curl -x http://127.0.0.1:8080 -D - -o /dev/null https://www.wikipedia.org/portal
 ```
 
 - `tests/test_policy.py` — unit tests for cacheability/freshness rules.
+- `tests/test_capture.py` — assembling files from pieces, interruptions, changed files.
+- `tests/test_addon.py` — the addon's decisions when the store fails or is busy.
 - `tests/test_e2e.py` — spins up a real MinIO container, a local origin with
   conditional-GET support, and the proxy; drives it with curl over both HTTP
   and HTTPS (full MITM path) and asserts bucket contents.
@@ -122,24 +164,19 @@ removed from Docker Hub and `quay.io/minio/minio` returns 401 for all tags.
 A `docker-compose.yml` is included if you want a standing local MinIO on
 `127.0.0.1:9000` instead of your real node.
 
+Why it works the way it does: `docs/issues/2026_12_16_video_downloaded_twice.md`.
+
 ## Limitations / deferred
 
-- `Range` requests (video streaming/seeking) are served as `206` slices from
-  the cached full body, read from S3 as byte ranges (a seek into a 100 MB
-  video pulls only the requested slice from the bucket).
-- Uncached video range requests stream through to the browser as bytes arrive
-  (mitmproxy streaming mode) while one background full fetch seeds the cache;
-  at most `S3MP_SEED_CONCURRENCY` (default 3) seeds run at once so fast
-  scrolling doesn't saturate the connection. `S3MP_SEED_RANGES=0` disables
-  seeding. Tradeoff: the first watch of each video costs roughly double
-  bandwidth, and only media up to `S3MP_MAX_CACHE_BYTES` gets cached.
-- Seeds are decided by a HEAD preflight (type + size) before any download
-  bandwidth is committed, and a URL that proves uncacheable (too big,
-  non-media, error) is negatively cached for the session — without this,
-  every range request of an over-cap video re-triggered a doomed full-file
-  download, which is what stalls long videos.
-- Signed/authenticated media URLs (query-signature CDNs) cache per-URL, so
-  signature rotation defeats reuse for those.
+- With seeding on, a video you only glance at is still downloaded completely
+  afterwards. `S3MP_SEED_RANGES=0` keeps only what was played in full.
+- A seek back before a part already fetched streams over that part again, so a
+  first visit with much seeking can cost somewhat more than the file's size
+  (1.13x in a test with Chrome, seeking 0 → 40 → 10 s in a 60 s video).
+- Files being assembled are lost when the proxy stops; the next visit starts
+  them over.
+- A whole-file request for a big cached file (curl, scrapers; not players)
+  is read into memory before it is answered.
 - MSE video chunks often arrive via XHR/fetch with short or absent freshness
   info — they are stored, but generally revalidated rather than served fresh.
 - Single-user by design; do not share the bucket between people, since

@@ -11,15 +11,16 @@ from __future__ import annotations
 
 import html
 import json
+import mimetypes
 import os
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from .config import Config
-from .policy import parse_range
+from .policy import GENERIC_TYPES, parse_range
 from .store import S3Store
 
 PAGE = """<!doctype html>
@@ -49,10 +50,12 @@ PAGE = """<!doctype html>
  .meta a { color: #7fa8ff; text-decoration: none; }
  .meta a:hover { text-decoration: underline; }
  .stats a { color: #7fa8ff; }
+ .footer { text-align: center; padding: 24px; color: #666; }
+ .other { color: #777; font-size: 13px; }
 </style>
 <script>
-function loadvid(el, hash) {
-  var v = document.createElement('video');
+function load(el, kind, hash) {
+  var v = document.createElement(kind);
   v.controls = true;
   v.autoplay = true;
   v.style.maxWidth = '100%';
@@ -60,10 +63,7 @@ function loadvid(el, hash) {
   v.src = '/img/' + hash;
   el.replaceWith(v);
 }
-</script>
- .footer { text-align: center; padding: 24px; color: #666; }
- .footer a { color: #7fa8ff; }
-</style></head><body>
+</script></head><body>
 <form onsubmit="return false">
   <input id="q" type="text" placeholder="filter by URL substring..." value="__Q__"
          onkeydown="if(event.key==='Enter'){window.location='/?q='+encodeURIComponent(this.value)}">
@@ -76,6 +76,16 @@ __GRID__
 </body></html>"""
 
 
+def media_type(meta: dict) -> str:
+    """What a stored file really is. File hosts commonly serve videos as
+    application/octet-stream; the name in the URL then tells."""
+    declared = (meta.get("content_type") or "").split(";")[0].strip().lower()
+    if declared and declared not in GENERIC_TYPES:
+        return declared
+    guessed, _ = mimetypes.guess_type(urlparse(meta.get("url") or "").path)
+    return guessed or declared or "application/octet-stream"
+
+
 class Gallery:
     """Reads bucket metadata into an in-memory index (cached with a TTL)
     and serves a gallery page. Video cards are click-to-load: rendering
@@ -83,12 +93,15 @@ class Gallery:
     video at once, which is what made the page hang on refresh."""
 
     INDEX_TTL = 30.0  # seconds
+    LIMIT = 5000  # entries indexed, newest first
 
     def __init__(self) -> None:
         self.config = Config.from_env()
         self.store = S3Store(self.config)
         self._index: list[dict] | None = None
         self._index_ts: float = 0.0
+        self._known: dict[str, tuple[str, dict]] = {}  # key -> (etag, meta)
+        self.stored = 0  # entries in the bucket, indexed or not
 
     def items(self, refresh: bool = False) -> list[dict]:
         if refresh or self._index is None or \
@@ -97,23 +110,18 @@ class Gallery:
             self._index_ts = time.time()
         return self._index
 
-    def load_items(self, limit: int = 2000) -> list[dict]:
-        """Load metadata for up to `limit` entries, newest first."""
-        keys: list[str] = []
-        token = None
-        while len(keys) < limit:
-            kwargs: dict = {
-                "Bucket": self.config.bucket,
-                "Prefix": f"{self.config.prefix}/meta/",
-                "MaxKeys": min(1000, limit - len(keys)),
-            }
-            if token:
-                kwargs["ContinuationToken"] = token
-            resp = self.store.client.list_objects_v2(**kwargs)
-            keys.extend(o["Key"] for o in resp.get("Contents", []))
-            if not resp.get("IsTruncated"):
-                break
-            token = resp.get("NextContinuationToken")
+    def load_items(self) -> list[dict]:
+        """Metadata of the newest LIMIT entries, newest first. Listing is
+        cheap and in key (hash) order, so everything is listed and sorted by
+        date; metadata is only read for entries that are new or changed."""
+        listed: list[dict] = []
+        pages = self.store.client.get_paginator("list_objects_v2").paginate(
+            Bucket=self.config.bucket, Prefix=f"{self.config.prefix}/meta/")
+        for page in pages:
+            listed.extend(page.get("Contents", []))
+        self.stored = len(listed)
+        listed.sort(key=lambda o: o["LastModified"], reverse=True)
+        etags = {o["Key"]: o["ETag"] for o in listed[:self.LIMIT]}
 
         def fetch(key: str) -> dict | None:
             try:
@@ -137,9 +145,14 @@ class Gallery:
                     m["size"] = 0
             return m
 
+        known = {k: v for k, v in self._known.items() if etags.get(k) == v[0]}
+        changed = [k for k in etags if k not in known]
         with ThreadPoolExecutor(max_workers=16) as pool:
-            metas = list(pool.map(fetch, keys))
-        items = [m for m in metas if m]
+            for key, meta in zip(changed, pool.map(fetch, changed)):
+                if meta:
+                    known[key] = (etags[key], meta)
+        self._known = known
+        items = [meta for _, meta in known.values()]
         items.sort(key=lambda m: m.get("stored_at", 0), reverse=True)
         return items
 
@@ -172,17 +185,21 @@ class Gallery:
         cards = []
         for m in items[:400]:
             url = html.escape(m.get("url") or "")
-            ct = m.get("content_type") or "?"
-            if ct.startswith("video/"):
-                # click-to-load: a poster div that swaps in the <video> on
+            ct = media_type(m)
+            kind = ct.split("/")[0]
+            if kind in ("video", "audio"):
+                # click-to-load: a poster div that swaps in the player on
                 # click, so the page fetches nothing until asked
                 inner = (
-                    f'<div class="vposter" title="click to load video" '
-                    f'onclick="loadvid(this,\'{m["hash"]}\')">'
-                    f'<span class="playbtn">&#9654;</span></div>'
+                    f'<div class="vposter" title="click to load {kind}" '
+                    f'onclick="load(this,\'{kind}\',\'{m["hash"]}\')">'
+                    f'<span class="playbtn">'
+                    f'{"&#9654;" if kind == "video" else "&#9835;"}</span></div>'
                 )
-            else:
+            elif kind == "image":
                 inner = f'<img loading="lazy" src="/img/{m["hash"]}">'
+            else:
+                inner = f'<span class="other">{html.escape(ct)}</span>'
             cards.append(
                 f'<div class="card"><div class="imgwrap">{inner}</div>'
                 f'<div class="meta"><a href="{url}" target="_blank">'
@@ -190,10 +207,12 @@ class Gallery:
                 f"{html.escape(ct)} &middot; {self.size_str(m['size'])} &middot; "
                 f"{self.age_str(m.get('stored_at', 0))}</div></div>"
             )
-        stats = (f"{total} items &middot; {self.size_str(total_size)}"
+        older = self.stored - total
+        stats = (f"{total} items{f' (and {older} older)' if older > 0 else ''}"
+                 f" &middot; {self.size_str(total_size)}"
                  f" &middot; {len(items)} matching &middot; "
                  f"{'cached' if cached else 'loaded in ' + f'{time.time() - t0:.1f}s'}"
-                 f" &middot; <a href=\"/?{'q=' + html.escape(q) + '&' if q else ''}"
+                 f" &middot; <a href=\"/?{'q=' + quote(q) + '&amp;' if q else ''}"
                  f"refresh=1\">refresh index</a>")
         footer = ""
         if len(items) > 400:
@@ -247,8 +266,7 @@ def make_handler(gallery: Gallery) -> type[BaseHTTPRequestHandler]:
                     self.send_error(404)
                     return
 
-                content_type = meta.get("content_type") or \
-                    "application/octet-stream"
+                content_type = media_type(meta)
                 total = meta.get("size")
                 if total is None:
                     try:

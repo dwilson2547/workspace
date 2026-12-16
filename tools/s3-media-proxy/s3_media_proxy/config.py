@@ -37,18 +37,29 @@ class Config:
     content_types: list[str] = field(
         default_factory=lambda: ["image/", "video/", "audio/", "font/"]
     )
-    # responses larger than this are streamed through, never stored
+    # larger files are passed through, never stored
     max_cache_bytes: int = 100 * 1024 * 1024
     # create the bucket if it does not exist (convenient for dev MinIO)
     create_bucket: bool = True
-    # fetch the full body of an uncached media URL when a Range request
-    # arrives (video players), so later ranges are served from S3
+    # when the browser stops partway through a file, download the part it
+    # skipped so the whole file can be stored
     seed_ranges: bool = True
-    # max concurrent background seed fetches (each is a full-file download)
+    # max concurrent downloads of skipped parts
     seed_concurrency: int = 3
-    # attempts per seed before giving up (retries resume from the byte
-    # offset where the previous attempt was interrupted)
+    # fruitless attempts per file before giving up (each retry continues from
+    # the last byte received)
     seed_attempts: int = 5
+    # seconds the browser must have left a file alone before its missing part
+    # is downloaded; a player often reconnects a moment later
+    seed_idle: float = 3.0
+    # longest reply to a browser's media player, which asks for "the rest of
+    # the file" on every seek and follows up on a shorter reply by itself
+    range_chunk_bytes: int = 2 * 1024 * 1024
+    # disk space for files being assembled; beyond it media still passes
+    # through, unsaved
+    spool_max_bytes: int = 4 * 1024 * 1024 * 1024
+    # seconds to wait for S3 while a request is held up by it
+    s3_timeout: float = 2.0
     # proxy listen port (used by run.sh / mitmdump)
     proxy_port: int = 8080
 
@@ -58,6 +69,10 @@ class Config:
         def _int(name: str, default: int) -> int:
             raw = os.environ.get(name, "").strip()
             return int(raw) if raw else default
+
+        def _float(name: str, default: float) -> float:
+            raw = os.environ.get(name, "").strip()
+            return float(raw) if raw else default
 
         return cls(
             endpoint=os.environ.get("S3MP_ENDPOINT", cls.endpoint),
@@ -84,5 +99,10 @@ class Config:
             seed_concurrency=_int(
                 "S3MP_SEED_CONCURRENCY", cls.seed_concurrency),
             seed_attempts=_int("S3MP_SEED_ATTEMPTS", cls.seed_attempts),
+            seed_idle=_float("S3MP_SEED_IDLE", cls.seed_idle),
+            range_chunk_bytes=_int(
+                "S3MP_RANGE_CHUNK_BYTES", cls.range_chunk_bytes),
+            spool_max_bytes=_int("S3MP_SPOOL_MAX_BYTES", cls.spool_max_bytes),
+            s3_timeout=_float("S3MP_S3_TIMEOUT", cls.s3_timeout),
             proxy_port=_int("S3MP_PROXY_PORT", cls.proxy_port),
         )
