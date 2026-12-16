@@ -23,8 +23,9 @@ The modding stack for most of my games has three layers:
 Each game gets its own file with its exact install paths, which loader/version it needs, and any
 quirks:
 
-- **[Schedule I / Schedule 1](games/schedule-1.md)** — currently playing. Unity **IL2CPP**,
-  MelonLoader + Vortex. Already set up.
+- **[Schedule I / Schedule 1](games/schedule-1.md)** — currently playing. MelonLoader + Vortex,
+  already set up. Also: **save backups** (script and location on the share), which mod builds each
+  Steam branch needs, and what to do when saves vanish from the menu.
 
 ## Reference
 
