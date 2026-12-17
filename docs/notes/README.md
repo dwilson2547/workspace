@@ -1,5 +1,6 @@
 # Notes index
 
+- [Dell Wyse 3040: Debian 13 installs cleanly; the BIOS flash and dw_dmac blacklist were not needed](dell-wyse-3040-debian-13-installs-cleanly-the-bios-flash-and.md) — Verified 2026-12-17 on one unit (16 GB eMMC, BIOS 1.2.5, Debian 13.8 amd64 netinst, kernel 6.12.122+deb13-amd… `wyse-3040,thin-client,debian,uefi,bios,hardware`
 - [Hybrid-graphics laptops: absent DRM connector means no driver bound, not a bad cable](hybrid-graphics-laptops-absent-drm-connector-means-no-driver.md) — On hybrid AMD+NVIDIA laptops the HDMI/DP ports are often wired to the discrete GPU, so if the NVIDIA kernel m… `nvidia,hybrid-graphics,drm,xorg,ubuntu,kernel-modules`
 - [kubectl port-forward fails silently when the local port is taken](kubectl-port-forward-fails-silently-when-the-local-port-is-t.md) — kubectl port-forward exits with 'address already in use' if another process holds the local port; with its ou… `kubectl,port-forward,testing,gotcha`
 - [NVIDIA apt 'trying to overwrite' = two driver sources installed; purge the old series](nvidia-apt-trying-to-overwrite-two-driver-sources-installed-.md) — When apt upgrade fails on nvidia-kernel-common-<new>, libnvidia-compute-<new> or libnvidia-gl-<new>, the summ… `nvidia,apt,dpkg,cuda,ubuntu,drivers`
