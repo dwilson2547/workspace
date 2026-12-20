@@ -1,5 +1,6 @@
 # Notes index
 
+- [A MapView inside a Compose verticalScroll pans only sideways](a-mapview-inside-a-compose-verticalscroll-pans-only-sideways.md) — In a Compose screen that scrolls (Column + verticalScroll), an AndroidView MapView (MapLibre 11.x, same for a… `android,compose,maplibre,touch,gotcha`
 - [BLE peripheral streaming to Android: size notifications to the MTU and batch them](ble-peripheral-streaming-to-android-size-notifications-to-th.md) — Two silent losses found streaming CAN+IMU text lines from the dbc-forge dongle (ESP32-C6, NimBLE-Arduino 2.5)… `ble,nimble,android,mtu,notifications`
 - [can_pub_sub_probe — replay-first start and probe design gaps](can-pub-sub-probe-replay-first-start-and-probe-design-gaps.md) — For can_pub_sub_probe, start replay-first because in-vehicle CAN connectivity is not available yet; keep live… `can,esp32,telemetry,architecture`
 - [CJMCU-1051 breakouts marked NXP A51/C nD032 have dead CANH/CANL bus stages (1.0 V bias)](cjmcu-1051-breakouts-marked-nxp-a51-c-nd032-have-dead-canh-c.md) — Purple CJMCU-1051 breakouts with SOIC-8 top marking 'NXP / A51/C / <lot> / nD032' (yellow 47 10V tantalum cap… `can,tja1051,hardware,esp32,cjmcu-1051`
