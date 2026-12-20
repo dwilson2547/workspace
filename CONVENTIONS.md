@@ -312,7 +312,9 @@ A future `meta/` checker will flag drift. Until then, a project conforms when:
   at `localhost:8001` and friends, contradicting §5. Moved to `meta/SKILLS/archive/`, dropped from
   the installer's explicit mappings, symlinks removed from `~/.claude/skills` and `~/.agents/skills`.
   Fixed a syntax error in `install_skill_symlinks.sh` (a stray line-continuation swallowing a `do`)
-  that had left the script non-functional since `59b8f40`.
+  that had left the script non-functional since `59b8f40`. `create-ai-service`, the skill that
+  built services of that kind (SQLite services in the SKILLS repo, `notes add`), followed it into
+  the archive on 2026-12-20.
 - ~~Dissolve the top-level `docs/` folder~~ — **done 2026-09-06.** It was a topic-grouping, never a
   domain (it never appeared in the §4 table). `markdown-api`, `markdown-renderer` and
   `sidebar-generator` moved to `meta/` as knowledge tooling, with `.gitmodules` and `.git/config`
