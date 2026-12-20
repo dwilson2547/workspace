@@ -1,5 +1,6 @@
 # Notes index
 
+- [Basemap tiles for a local HTML map opened as a file](basemap-tiles-for-a-local-html-map-opened-as-a-file.md) — A Leaflet page opened from disk (file://, e.g. `leaflet,maps,tiles,gotcha`
 - [Debian 13: commenting out swap in fstab is not enough, systemd-gpt-auto-generator turns a swap-typed GPT partition back on](debian-13-commenting-out-swap-in-fstab-is-not-enough-systemd.md) — Verified 2026-12-18 on a Wyse 3040 (Debian 13.8, systemd 257, GRUB on UEFI, GPT eMMC). `debian,systemd,swap,gpt,grub,emmc,wyse-3040`
 - [Dell Wyse 3040: Debian 13 installs cleanly; the BIOS flash and dw_dmac blacklist were not needed](dell-wyse-3040-debian-13-installs-cleanly-the-bios-flash-and.md) — Verified 2026-12-17 on one unit (16 GB eMMC, BIOS 1.2.5, Debian 13.8 amd64 netinst, kernel 6.12.122+deb13-amd… `wyse-3040,thin-client,debian,uefi,bios,hardware`
 - [Hybrid-graphics laptops: absent DRM connector means no driver bound, not a bad cable](hybrid-graphics-laptops-absent-drm-connector-means-no-driver.md) — On hybrid AMD+NVIDIA laptops the HDMI/DP ports are often wired to the discrete GPU, so if the NVIDIA kernel m… `nvidia,hybrid-graphics,drm,xorg,ubuntu,kernel-modules`
