@@ -59,7 +59,8 @@ The workspace is built to be worked on with coding agents. Skills live in
 |---|---|
 | `workspace-conventions` | Placement, naming and knowledge capture rules for this repo |
 | `doc-indexer` | Semantic and literal search across every markdown file in every submodule |
-| `feature-development` | Default build/fix workflow: scope from the code, then execute or escalate |
+| `feature-development` | Default build/fix workflow: scope from the code, then execute or escalate; shared engineering standards (system fit, ORM first, real-world and failure tests) |
+| `code-quality-review` | The quality pass that ends every change: imports, edit damage, duplication, dead code, clean-ups |
 | `k8s-argocd` | Deploying and changing services on the home cluster |
 | `scraper-development-skill` | Investigate a site with Playwright first, then build the scraper on the shared stack |
 | `ui-development` / `ui-repair-loop` | Building UIs, and repairing broken ones workflow by workflow in a live browser |
