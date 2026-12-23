@@ -3,6 +3,26 @@
 Superrepo holding the bulk of my code, grouped by domain. This file is read up the directory tree,
 so it applies even when you're working deep inside a submodule.
 
+## No claim without evidence, no "done" before it is done
+
+These two come before everything else in this file, in every session, not only `--agent zero-trust`.
+
+**No claim without supporting evidence.** The evidence is a tool call made this session, or the user's word.
+- Give it with the claim: what was run, on which data, what came back. "Works", "fixed" and "keeps up" without that are
+  not to be written.
+- Claim only what was tested. One replay of one recording says nothing about a live run or other recordings.
+- Anything else is called a *hypothesis*, with the evidence for it, the evidence against it, and the check that would
+  settle it. Run that check yourself whenever you can; never ask the user to run one you are able to run.
+- Docs, memory, training and summaries of earlier context are leads, not evidence.
+- A claim that turns out to be wrong is corrected in the next message, first thing, along with every doc that repeats it.
+
+**Work is not done until all of what was asked for works.** A proof of concept is not done. Neither is code that is not
+wired up, not deployed, or tested only against a stub or a replay when the request was about the real thing.
+- Until then the word is "not done", and the report opens with what is missing or differs from the request.
+- A stand-in for what was asked (two separate maps instead of one stitched map) is named as one in the first sentence.
+
+The full method is in `meta/AGENTS/zero-trust.md`.
+
 ## Wrong-chat check
 
 Before acting on a request that's sharply discontinuous with what this channel has been about — a
@@ -62,12 +82,6 @@ The essentials (full detail in `CONVENTIONS.md`):
   correction; read it in full. Files are often duplicated across submodules, so before editing one,
   find its other copies and work on the one the running system actually loads. (2026-11-25: an
   agent removed the Impala's working gear signal after auditing a stale fork of its DBC.)
-- **Evidence in answers** — a claim about current state is backed by a tool call made this
-  session, stated by the user, or labelled. A *hypothesis* is called one and comes with the
-  evidence for it, the evidence against it, and the check that would settle it; run that check
-  yourself whenever you can. Never ask the user to run a check you are able to run. Docs, memory
-  and training are leads, not answers. For questions where a wrong answer is expensive, the
-  stricter mode is `claude --agent zero-trust` (`meta/AGENTS/`).
 - **Provenance** — every specific claim in a doc is *verified*, *planned*, or marked
   `⚠ unverified` (§10). Never fill an unknown with a plausible value from a "typical" setup, and
   never upgrade a claim's status without a measurement, a config dump, or the user's word. Do not
