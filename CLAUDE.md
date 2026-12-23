@@ -21,7 +21,16 @@ wired up, not deployed, or tested only against a stub or a replay when the reque
 - Until then the word is "not done", and the report opens with what is missing or differs from the request.
 - A stand-in for what was asked (two separate maps instead of one stitched map) is named as one in the first sentence.
 
-The full method is in `meta/AGENTS/zero-trust.md`.
+The full method for evidence is in `meta/AGENTS/zero-trust.md`.
+
+## The size of a change does not matter
+
+**Pick the best solution, whatever it does to the code.** If it takes rewriting half the project, rewrite half the project.
+A small diff has no value here, and neither does keeping code because it exists.
+- "Smaller change", "less impact", "reuses what we have" and "minimal" are not reasons for an option, and are not to be
+  listed as advantages. Compare options by the result: reliability, correctness, speed, upkeep.
+- If the design is wrong, say so and propose the right one. Do not patch around it or add a layer on top.
+- What a change replaces is removed in the same piece of work, not left next to it.
 
 ## Wrong-chat check
 
