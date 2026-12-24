@@ -8,12 +8,49 @@
 # Agent sessions (CLAUDECODE=1) are blocked; by hand it only warns.
 # Genuine feature work that has to use these words (a password-reset page, token
 # refresh): WSGIT_MSG_OK=1 git commit ...
+#
+# Also stops any message that names the private domain; see below. That check
+# blocks everyone, with the same override.
 
 [ -n "$WSGIT_MSG_OK" ] && exit 0
 
 # The message as git will store it: no comment lines, nothing below the
 # --verbose scissors line, no trailers such as Co-Authored-By.
 msg=$(sed -e '/^# -* >8 -*$/,$d' -e '/^#/d' "$1" | grep -viE '^[A-Za-z-]+-by: ')
+
+# The private domain is not to be named in any other repo's history: a message
+# such as "adapt the scheduler for the private scraper" tells a public log what
+# is in there. The only allowed mention is the generic pointer bump in the
+# superrepo, "Submodule bump: private container" (or "... ; private container"
+# as one item of a "Submodule bumps:" line). Blocks by hand as well as from an
+# agent session, because the cost of a miss is a history rewrite. Not applied
+# inside private/ itself.
+ws=$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)
+top=$(git rev-parse --show-toplevel 2>/dev/null)
+case "$top/" in
+  "$ws/private/"*) ;;
+  *)
+    # Drop only a bump item that is exactly "private container"; anything
+    # appended to it ("private container <project> ...") is still a mention.
+    rest=$(printf '%s\n' "$msg" | awk '
+      /^Submodule bumps?: / {
+        sub(/^Submodule bumps?: /, ""); n = split($0, it, ";"); out = ""
+        for (i = 1; i <= n; i++) { x = it[i]; gsub(/^ +| +$/, "", x)
+          if (x != "private container") out = out x ";" }
+        print out; next }
+      { print }')
+    if printf '%s\n' "$rest" | grep -qiE '(^|[^[:alnum:]])private([^[:alnum:]]|$)'; then
+      printf '\033[31mBLOCKED:\033[0m commit message mentions the private domain.\n' >&2
+      printf '  %s\n' \
+        "Nothing about private/ goes into another repo's history: not the word," \
+        "not what the change was for. Describe the change by what it does here." \
+        "The only allowed form is the superrepo bump: \"Submodule bump: private container\"." \
+        "A different meaning of the word (a private field, a private IP range):" \
+        "WSGIT_MSG_OK=1 git commit ..." >&2
+      exit 1
+    fi
+    ;;
+esac
 
 hits=$(printf '%s\n' "$msg" | grep -ioE \
   -e '\b(passwords?|passwd|passphrases?|secrets?|credentials?|creds)\b' \
