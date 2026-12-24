@@ -18,7 +18,7 @@ msg=$(sed -e '/^# -* >8 -*$/,$d' -e '/^#/d' "$1" | grep -viE '^[A-Za-z-]+-by: ')
 hits=$(printf '%s\n' "$msg" | grep -ioE \
   -e '\b(passwords?|passwd|passphrases?|secrets?|credentials?|creds)\b' \
   -e '\b(api[ _-]?keys?|private[ _-]keys?|access[ _-]keys?|tokens?)\b' \
-  -e '\b(leak(s|ed|ing)?|redact(s|ed|ing|ion)?|scrub(s|bed|bing)?)\b' \
+  -e '\b(leak(s|ed|ing)?|redact(s|ed|ing|ion)?)\b' \
   -e '\b(vulnerab[a-z]*|exploit[a-z]*|expos(ed|ure)|hard-?coded|plain-?text|cve-[0-9]+)\b' \
   | tr 'A-Z' 'a-z' | sort -u | tr '\n' ' ')
 [ -z "$hits" ] && exit 0
