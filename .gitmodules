@@ -413,3 +413,7 @@
 	path = infra/storage-config
 	url = git@github.com:dwilson2547/storage_config.git
 	branch = main
+[submodule "media/rip-identifier"]
+	path = media/rip-identifier
+	url = git@github.com:dwilson2547/rip-identifier.git
+	branch = main
