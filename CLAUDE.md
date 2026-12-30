@@ -92,6 +92,10 @@ The essentials (full detail in `CONVENTIONS.md`):
   Bump only the submodules you committed in; another session's unbumped pointer is theirs.
   **The only gate is secrets and credentials** — scan the diff, and if something is found, stop and unstage rather than
   planning to fix it in the next commit (§9).
+- **Portable, or it does not count** — a rule, process or fix for how work is done here goes into the
+  repo (`CLAUDE.md`, `CONVENTIONS.md`, a committed hook or setting). An agent's own memory, `~/` and
+  `.git/config` stay on one machine, so nothing may live only there (✅ user 2026-12-30). What cannot
+  be committed is listed under "First run on a machine".
 - **Helm/Argo** — self-deploying project → `<project>/helm/<project>/`; shared/cluster-wide →
   `infra/cluster-config/` (§6).
 - **Look it up first: `doc-indexer`** — one local index over every markdown file in the workspace,
