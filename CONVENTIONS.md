@@ -403,8 +403,8 @@ discarded. Work is lost not because anything broke but because nobody could say 
 ### Enforced, not advisory
 
 The rules above are enforced by a `pre-commit` hook wired into the superrepo and every submodule
-via `core.hooksPath` (`meta/bin/githooks/`, installed by `meta/bin/install-git-guards.sh` — re-run
-it after adding a submodule). Guidance alone did not work; these are the failures it now blocks
+via `core.hooksPath` (`meta/bin/githooks/`, installed by `meta/bin/install-git-guards.sh`, nested
+submodules included; `wsgit-status` re-runs it at session start in a clone that already uses it). Guidance alone did not work; these are the failures it now blocks
 outright:
 
 1. **Detached HEAD.** A commit there is on no branch and is silently lost at the next checkout or
@@ -471,6 +471,9 @@ both work from any clone, at any path, on any machine. `.claude/settings.json` i
 The one part that cannot travel is `core.hooksPath` for the pre-commit guard: it lives in
 `.git/config`, which is never committed. Run `meta/bin/install-git-guards.sh` once per clone — the
 installer travels even though the config cannot, the same way `husky` or a `make bootstrap` works.
+From then on `wsgit-status` re-runs it at every session start, so submodules added later and nested
+ones are covered without a manual step (2026-12-30; before that the installer skipped nested
+submodules, which then ran no guard at all).
 
 **Auto-pulling a submodule changes the superrepo's recorded pointer**, so a sync that advances one
 leaves the superrepo dirty with a legitimate pointer bump to commit. That is real state, not noise —

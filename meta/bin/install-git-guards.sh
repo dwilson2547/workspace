@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Points the superrepo and every submodule at meta/bin/githooks via core.hooksPath,
-# so the pre-commit guard applies everywhere. Idempotent — re-run after adding a
-# submodule. See CONVENTIONS.md §9.
+# Points the superrepo and every submodule, nested ones included, at meta/bin/githooks
+# via core.hooksPath, so the pre-commit guard applies everywhere. Idempotent. In a clone
+# that already uses the guards, wsgit-status re-runs it at every session start, so a new
+# or nested submodule needs nothing by hand. See CONVENTIONS.md §9.
 set -uo pipefail
 
 _self="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -24,11 +25,19 @@ echo "hooks dir: $HOOKS"
 set_one "$WS" "(superrepo)"
 
 n=0
-while read -r sm; do
-  [ -n "$sm" ] || continue
-  [ -e "$WS/$sm/.git" ] || { echo "  skip     $sm (not checked out)"; continue; }
-  set_one "$WS/$sm" "$sm"
-  n=$((n+1))
-done < <(git -C "$WS" config --file "$WS/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | sort)
+# A nested submodule (a submodule of a submodule) is listed in its parent's .gitmodules,
+# not the superrepo's: walk each checked-out repo's own file.
+walk() {
+  local repo="$1" prefix="$2" sm
+  [ -f "$repo/.gitmodules" ] || return 0
+  while read -r sm; do
+    [ -n "$sm" ] || continue
+    [ -e "$repo/$sm/.git" ] || { echo "  skip     $prefix$sm (not checked out)"; continue; }
+    set_one "$repo/$sm" "$prefix$sm"
+    n=$((n+1))
+    walk "$repo/$sm" "$prefix$sm/"
+  done < <(git config --file "$repo/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | sort)
+}
+walk "$WS" ""
 
 echo "submodules processed: $n"

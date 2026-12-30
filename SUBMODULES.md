@@ -93,7 +93,10 @@ behind upstream, and staged secrets. It reaches every repo through `core.hooksPa
 ./meta/bin/install-git-guards.sh          # --dry-run to preview
 ```
 
-Idempotent; re-run it after adding a submodule.
+Idempotent, and it covers nested submodules (a submodule of a submodule). After that first run,
+`meta/bin/wsgit-status` re-runs it at every Claude session start, so a new or nested submodule needs
+nothing by hand. Until 2026-12-30 it read only the superrepo's `.gitmodules`: nested submodules ran
+whatever hooks the machine had globally, and so none of the guards (36 repos on the laptop).
 
 **This interacts with §2 above, and the interaction is not optional to understand.** Git consults
 exactly one hooks directory. Setting a *local* `core.hooksPath` (what the installer does) shadows
