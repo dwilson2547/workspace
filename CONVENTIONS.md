@@ -362,8 +362,10 @@ reconstruct.
 - **Write the *why*, not the *what*.** The diff already states what changed. A message earns its
   place by recording intent, the alternative rejected, the constraint discovered, or the symptom
   being chased. One dense paragraph beats a bullet list restating the file names.
-- **Push freely.** Unpushed work is work that exists on one machine. `meta/bin/wsgit-status` reports
-  this at session start precisely because it is a failure mode worth surfacing.
+- **Push every commit, straight away** (rule 1 in `CLAUDE.md`; ✅ user, restated 2026-12-30). Unpushed work
+  exists on one machine, and the workspace is used from at least five and a phone. If the branch cannot
+  take the commit, it goes on a branch of its own and that branch is pushed. `meta/bin/wsgit-status`
+  reports unpushed work at session start precisely because it is a failure mode worth surfacing.
 - **Agents may commit and push in this workspace without asking each time.** This section is the
   standing authorization. It does not extend to history rewriting (`push --force`, rebase of pushed
   commits, `filter-branch`) or to deleting branches — those still require a direct request.
@@ -381,8 +383,8 @@ discarded. Work is lost not because anything broke but because nobody could say 
 
 - **Commit at each meaningful step**, not once at the end. A task that produced five distinct
   changes should produce roughly five commits.
-- **Push before the session ends.** Unpushed work exists on exactly one machine.
-  `meta/bin/wsgit-status` reports this at session start for that reason.
+- **Push with each commit**, not at the end of the session. Unpushed work exists on exactly one
+  machine. `meta/bin/wsgit-status` reports this at session start for that reason.
 - **Nothing is "not ready enough to commit."** §9 does not gate on working code — commit the
   unfinished state and say in the message what is unfinished. A WIP commit is recoverable; an
   uncommitted tree is not.
@@ -390,6 +392,13 @@ discarded. Work is lost not because anything broke but because nobody could say 
   not leave it. Reconstruct what it was from the diff — such changes are usually more
   self-documenting than they first appear — and commit it separately so it keeps its own history.
   If it genuinely cannot be reconstructed, say so and ask rather than bundling it.
+- **Leave nothing staged.** The index is shared by every session working in the checkout, so a staged
+  change goes into whichever commit comes next, under that session's message. 2026-12-30: four files
+  left staged after a refused commit went into another session's commit about a different project
+  five hours later.
+- **A commit or push that is refused** (a hook, a guard, no access) is raised with the user at once:
+  stop, ask how to resolve it, in a message of its own, before any other work. It is not left staged,
+  not parked in a patch file, and not a line in the final report (✅ user 2026-12-30).
 
 ### Enforced, not advisory
 
@@ -417,6 +426,12 @@ outright:
    `Submodule bump: private container`, alone or as one `;`-separated item of a `Submodule bumps:`
    line, with nothing appended. Why: agents wrote what a change was for into another project's
    public history, and that took a history rewrite to remove.
+
+6. **Commits and pushes under `private/` from a Claude Code session** (`private-guard`, called by
+   `pre-commit` and `pre-push`; added 2026-09-25 after an agent committed and pushed there against the
+   written rule). No override variable; a commit made by hand is unaffected, and so is a tool that does
+   not set `CLAUDECODE=1`. From the superrepo it also refuses a commit whose staged paths are under
+   `private/`. When it fires, ask the user at once, as above.
 
 `WSGIT_SKIP=1 git commit …` overrides checks 1–3 for a single commit; use it for a false positive,
 not to get past a real one. Checks 4 and 5 share their own override, `WSGIT_MSG_OK=1`, for feature

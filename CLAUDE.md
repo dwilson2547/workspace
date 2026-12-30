@@ -3,9 +3,27 @@
 Superrepo holding the bulk of my code, grouped by domain. This file is read up the directory tree,
 so it applies even when you're working deep inside a submodule.
 
+## Rule 1: scan for secrets, commit, push
+
+The first rule of the workspace (✅ user, restated 2026-12-30). It is worked on from at least five machines and a phone,
+with five or six agent sessions at a time in the same checkouts. Work that is not on the remote cannot be reached from
+any other machine. Not pushing is the cardinal sin.
+
+- **Every commit is pushed, straight away.** Scan the staged diff for secrets and credentials, commit, push: one step,
+  every time. A commit without its push is not finished. "Push at the end" is not this rule.
+- **Nothing of yours is left staged, modified or unpushed when a turn ends.** The index and the working tree are shared
+  with every other session: what is left staged goes into the next session's commit, under that session's message.
+- **If the branch cannot take the commit, put it on a branch of its own and push that.** A diverged branch, a prod
+  branch or someone else's work in the way is a reason for a branch, never for leaving work on one machine.
+- **If you cannot commit or push at all, stop and ask the user how to resolve it, then and there.** It is the priority
+  task and gets a message of its own, not a line in the report at the end of the work. Do not leave the change staged
+  and carry on, and do not park it in a patch file. Known case: under `private/` the git hooks refuse commits and pushes
+  from a Claude Code session (`meta/bin/githooks/private-guard`, no override).
+- In a submodule the push is followed by the superrepo's pointer bump, pushed as well (Commits, below).
+
 ## No claim without evidence, no "done" before it is done
 
-These two come before everything else in this file, in every session, not only `--agent zero-trust`.
+These two come straight after rule 1, in every session, not only `--agent zero-trust`.
 
 **No claim without supporting evidence.** The evidence is a tool call made this session, or the user's word.
 - Give it with the claim: what was run, on which data, what came back. "Works", "fixed" and "keeps up" without that are
@@ -65,8 +83,9 @@ The essentials (full detail in `CONVENTIONS.md`):
   read with `meta/SKILLS/doc-indexer` (`search` semantic, `find` literal, across every scope). Save at most
   one note per task, gated on "would this change how a future similar task is approached?" (§5).
 - **Commits** — commit early, often, and broken; a commit is a checkpoint, not a certificate that
-  something works. Messages record the *why*. Push freely. Committing and pushing here needs no
-  per-request approval; history rewriting and branch deletion still do. **This is a superrepo:**
+  something works. Messages record the *why*. Every commit is pushed straight away (rule 1).
+  Committing and pushing here needs no per-request approval; history rewriting and branch deletion
+  still do. **This is a superrepo:**
   a commit inside a submodule is not finished until the superrepo records it. Straight after
   pushing the submodule, from the workspace root:
   `git add <path> && git commit -m "Submodule bump: <project> <what changed>" && git push`.
