@@ -388,8 +388,12 @@ discarded. Work is lost not because anything broke but because nobody could say 
 - **Nothing is "not ready enough to commit."** §9 does not gate on working code — commit the
   unfinished state and say in the message what is unfinished. A WIP commit is recoverable; an
   uncommitted tree is not.
-- **If you find an orphaned change you did not make**, do not absorb it into your own commit and do
-  not leave it. Reconstruct what it was from the diff — such changes are usually more
+- **Another session's work is left alone** (✅ user 2026-12-30). With five or six sessions in one
+  checkout, a change you did not make is another agent's work in progress until shown otherwise: do
+  not commit, bump or tidy it, and do not list it in your report. Listing it after every turn is
+  what got the Stop hook removed (below).
+- **If a change you did not make is known to be orphaned** (not another session's work in progress;
+  when in doubt it is theirs), do not absorb it into your own commit and do not leave it. Reconstruct what it was from the diff — such changes are usually more
   self-documenting than they first appear — and commit it separately so it keeps its own history.
   If it genuinely cannot be reconstructed, say so and ask rather than bundling it.
 - **Leave nothing staged.** The index is shared by every session working in the checkout, so a staged

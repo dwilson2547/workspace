@@ -16,13 +16,17 @@ each project's own TODO.md).
     `~/.claude/CLAUDE.md` (laptop: only the RTK include); `~/.gitconfig` (laptop: a global
     `core.hooksPath` holding one `prepare-commit-msg`); each agent's memory under
     `~/.claude/projects/` (laptop: 25 notes, not compared with the repo's docs or other machines).
-  - *No hook pushes after a commit.* None in the repo or its history (`git log --all -S post-commit`
-    is empty); the only end-of-turn check for unpushed work was the Stop hook removed 2026-10-13. A
-    post-commit hook on the desktop, if there is one, lives outside the repo.
+  - *No hook pushes after a commit, and nothing checks at the end of a turn.* None in the repo or its
+    history (`git log --all -S post-commit` is empty). The Stop hook that checked for unpushed work
+    (`meta/bin/wsgit-stop-check`) was added 2026-09-06 and removed 2026-10-13 in `421dfc8`, a commit
+    made on the desktop, because it listed other sessions' work after every turn. ⚠ unverified: the
+    user recalls fixing it on the desktop rather than removing it. If a working one runs there, it
+    is outside the repo (the desktop's own Claude settings) and has to be committed to travel.
   - *Open:* move workspace rules out of agent memories into the repo; whether session start should
     install the git guards on a fresh clone (today it only keeps them current where they are already
     installed); whether `wsgit-status` should also sync nested submodules (it handles the 105
-    top-level ones); whether a post-commit push hook is wanted.
+    top-level ones); a Stop hook that checks only the session's own work (commit the desktop's if it
+    exists, otherwise build one), or a post-commit push hook.
 - [x] **Branch-tracking submodule sync** (done 2026-11-25) — `branch =` set for all 101 top-level
   submodules in `.gitmodules`; `meta/bin/wsgit-status` now attaches detached submodules to that
   branch and clones uninitialised ones at session start. Tested: `update = merge` and a

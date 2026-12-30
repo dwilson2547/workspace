@@ -13,6 +13,8 @@ any other machine. Not pushing is the cardinal sin.
   every time. A commit without its push is not finished. "Push at the end" is not this rule.
 - **Nothing of yours is left staged, modified or unpushed when a turn ends.** The index and the working tree are shared
   with every other session: what is left staged goes into the next session's commit, under that session's message.
+- **Other sessions' work is theirs.** A change you did not make is another agent's work in progress: do not commit, bump
+  or tidy it, and keep it out of your report. The report covers what you were asked about (✅ user 2026-12-30).
 - **If the branch cannot take the commit, put it on a branch of its own and push that.** A diverged branch, a prod
   branch or someone else's work in the way is a reason for a branch, never for leaving work on one machine.
 - **If you cannot commit or push at all, stop and ask the user how to resolve it, then and there.** It is the priority
